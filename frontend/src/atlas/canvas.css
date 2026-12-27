@@ -172,6 +172,7 @@
 .atlas .static-map .react-flow .tile .orb { scale: none !important }
 .atlas .ring-drag .react-flow__edges,.atlas .ring-drag .react-flow__viewport-portal>svg:not(.pull-links){visibility:hidden}
 
+.atlas .canvas.ring-drag .react-flow * { cursor: grabbing !important }
 .atlas .canvas.ring-drag:active::after {
   content: ""; position: absolute; inset: 0; z-index: 8; cursor: grabbing;
 }

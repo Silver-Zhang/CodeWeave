@@ -351,6 +351,8 @@ body:has(.atlas){margin:0}
 
 .atlas .layout-tools{border-left:1px solid var(--line);padding-left:3px;display:flex}
 .atlas .zoom .layout-tools>button{display:flex;align-items:center;padding:6px 9px}
+.atlas .layout-tools small{color:var(--quiet);font-size:12px;font-weight:400}
+.atlas .layout-tools>button small{margin-left:5px}
 .atlas .layout-tools>button[aria-expanded=true]{color:var(--blue);background:var(--tint)}
 .atlas .layout-panel{
  position:absolute;bottom:calc(100% + 8px);left:0;width:min(260px,calc(100vw - 24px));
@@ -359,7 +361,6 @@ body:has(.atlas){margin:0}
 }
 .atlas .layout-panel .bar{justify-content:space-between}
 .atlas .zoom .layout-panel button{color:var(--blue);font-size:12px;padding:3px 6px;margin-right:-6px}
-.atlas .layout-panel:has(>.layout-motion:only-child){width:min(200px,calc(100vw - 24px));padding-block:10px}
 .atlas .zoom .layout-panel button.layout-motion{
  display:flex;align-items:center;justify-content:space-between;width:calc(100% + 12px);
  margin:-5px -6px;padding:7px 6px;color:var(--ink);font-size:13px;
@@ -369,7 +370,7 @@ body:has(.atlas){margin:0}
  background:radial-gradient(circle,var(--surface) 5.5px,transparent 6px) left center/16px 16px no-repeat var(--quiet);
 }
 .atlas .layout-motion[aria-checked=true]::after{background-color:var(--blue);background-position:right center}
-.atlas .layout-motion + .bar{border-top:1px solid var(--line);margin-top:10px;padding-top:6px}
+.atlas .layout-panel .bar{border-top:1px solid var(--line);margin-top:10px;padding-top:6px}
 @media(prefers-reduced-motion:no-preference){
  .atlas .layout-motion::after{transition:background-color 130ms,background-position 130ms ease-out}
 }
@@ -377,7 +378,7 @@ body:has(.atlas){margin:0}
 .atlas .layout-panel span{color:var(--quiet);font-variant-numeric:tabular-nums}
 .atlas .layout-panel input[type=range]{grid-column:1/-1;width:100%;height:20px;padding:0;margin:0;accent-color:var(--blue)}
 @media(max-height:480px){
- .atlas .layout-panel{padding:7px 12px 10px}
+ .atlas .layout-panel{padding:7px 12px 10px;max-height:calc(54dvh - 4px);overflow-y:auto}
  .atlas .layout-panel label{grid-template-columns:4em 1fr 2em;align-items:center;margin-top:6px}
  .atlas .layout-panel span{grid-area:1/3;text-align:right}
  .atlas .layout-panel input[type=range]{grid-area:1/2}

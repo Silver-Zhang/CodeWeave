@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type PointerEvent as Press } from 'react';
+import { useEffectEvent, useLayoutEffect, useRef, type PointerEvent as Press } from 'react';
 import { flushSync } from 'react-dom';
 import { forceCollide, forceLink, forceSimulation, type SimulationNodeDatum } from 'd3-force';
 import type { Viewport } from '@xyflow/react';
@@ -30,18 +30,39 @@ export default function useRingDrag(view: Viewport, points: Map<string, Point>, 
   rings: Map<string, number>, diameter: number, drop: (changes: Map<string, Point>) => void, leave: () => void, motionEnabled: boolean) {
   const wire = useRef<SVGSVGElement>(null);
   const cancel = useRef<() => void>(undefined);
-  useLayoutEffect(() => () => cancel.current?.(), [view, points]);
+  const cursor = useRef<PointerEvent>(undefined);
+  useLayoutEffect(() => () => cancel.current?.(), [view, points, motionEnabled]);
+
+  function track(e: Press<HTMLDivElement>) {
+    if (e.pointerType === 'mouse') cursor.current = e.nativeEvent;
+  }
+  // Grab the ring already under the mouse. Holding Ctrl over empty space
+  // must not pick up a ring the pointer happens to cross later.
+  const grab = useEffectEvent((key: KeyboardEvent) => {
+    const e = cursor.current;
+    if (key.key !== 'Control' || key.repeat || key.shiftKey || key.altKey || key.metaKey || !e || cancel.current) return;
+    const root = wire.current?.closest<HTMLDivElement>('.canvas');
+    const hit = document.elementFromPoint(e.clientX, e.clientY);
+    if (root && hit && root.contains(hit) && !root.classList.contains('motion-map')) begin(root, hit, e, true);
+  });
+  useLayoutEffect(() => {
+    if (!motionEnabled) return;
+    window.addEventListener('keydown', grab);
+    return () => window.removeEventListener('keydown', grab);
+  }, [motionEnabled]);
 
   function press(e: Press<HTMLDivElement>) {
     cancel.current?.();
-    if (!e.isPrimary || e.button || e.shiftKey || e.metaKey) return;
-    const { ctrlKey } = e;
-    const single = ctrlKey || !motionEnabled;
-    const ring = (e.target as Element).closest('.tile .orb');
+    if (!motionEnabled || !e.isPrimary || e.button || e.shiftKey || e.metaKey) return;
+    return begin(e.currentTarget, e.target as Element, e.nativeEvent, false);
+  }
+  function begin(root: HTMLDivElement, hit: Element, e: PointerEvent, handsFree: boolean) {
+    let single = handsFree || e.ctrlKey;
+    const ring = hit.closest('.tile .orb, .tile strong, .tile small');
     const node = ring?.closest<HTMLElement>('.react-flow__node');
     if (!node?.dataset.id || !wire.current) return;
     if (e.pointerType === 'touch' && !ring?.closest('.active')) return;
-    const root = e.currentTarget, wires = wire.current, target = node;
+    const wires = wire.current, target = node;
     const { pointerId, clientX, clientY } = e;
     const id = decodeURIComponent(node.dataset.id), center = points.get(id)!;
     const events = new AbortController(), { signal } = events;
@@ -61,12 +82,12 @@ export default function useRingDrag(view: Viewport, points: Map<string, Point>, 
     }
     function start() {
       active = true;
-      root.setPointerCapture(pointerId);
+      if (!handsFree) root.setPointerCapture(pointerId);
       target.classList.add('dragging');
       root.classList.add('ring-drag');
       for (const el of root.querySelectorAll<HTMLElement>('.react-flow__node')) mounted.set(el.dataset.id!, el);
       anchor = add(id);
-      for (const link of motionEnabled || ctrlKey ? incident.get(id) ?? [] : []) {
+      for (const link of incident.get(id) ?? []) {
         const inbound = link.target === id;
         const peer = inbound ? link.source : link.target;
         if (peer === id) continue;
@@ -83,7 +104,7 @@ export default function useRingDrag(view: Viewport, points: Map<string, Point>, 
       // A peer may have links in both directions. It only gets one spring.
       const springs = [...bodies.values()].slice(1).map(p => {
         const length = Math.hypot(p.x - center.x, p.y - center.y);
-        p.pull = .34 / (1 + length * view.zoom / 440);
+        p.pull = .2 + .22 / (1 + length * view.zoom / 440);
         p.el?.classList.add('responding');
         return { source: anchor, target: p, length };
       });
@@ -156,7 +177,7 @@ export default function useRingDrag(view: Viewport, points: Map<string, Point>, 
     cancel.current = stop;
     window.addEventListener('pointermove', (ev) => {
       if (ev.pointerId !== pointerId || released) return;
-      if (!ev.buttons) return stop();
+      if (handsFree ? !ev.ctrlKey || ev.buttons : !ev.buttons) return stop();
       if (!active && Math.hypot(ev.clientX - clientX, ev.clientY - clientY) <= 4) return;
       if (!active) start();
       place(ev.clientX, ev.clientY);
@@ -171,13 +192,28 @@ export default function useRingDrag(view: Viewport, points: Map<string, Point>, 
       window.addEventListener('pointerdown', () => flushSync(stop), { capture: true, signal });
     }, { signal });
     window.addEventListener('keydown', ev => {
+      if (ev.key === 'Control') {
+        if (released) return flushSync(stop);
+        if (!active) single = true;
+        return;
+      }
+      if (handsFree && ev.key !== 'Escape') return stop();
       if (ev.key !== 'Escape' || !active || released) return;
       ev.preventDefault();
       stop();
     }, { capture: true, signal });
+    if (handsFree) {
+      window.addEventListener('keyup', ev => {
+        if (ev.key !== 'Control') return;
+        released = active;
+        stop();
+      }, { signal });
+      window.addEventListener('wheel', stop, { capture: true, signal });
+      window.addEventListener('pointerout', ev => { if (!ev.relatedTarget) stop(); }, { signal });
+    }
     window.addEventListener('pointercancel', stop, { signal });
     window.addEventListener('blur', stop, { signal });
     return true;
   }
-  return { press, wire, cancel };
+  return { press, track, wire, cancel };
 }

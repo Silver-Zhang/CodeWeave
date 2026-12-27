@@ -58,6 +58,7 @@ type Tile = Node<{
   caption: string;
   location?: string;
   references?: number;
+  motionEnabled: boolean;
   ring: number;
   dim: boolean;
   active: boolean;
@@ -76,6 +77,7 @@ const handles: Tile['handles'] = [
   { ...ringCenter, type: 'source', position: Position.Right, width: 0, height: 0 },
 ];
 const minimumLargeZoom = 0.012;
+const equalRing = 0.84;
 const hoverLinkLimit = 24;
 const noCaptionSides = new Map<string, boolean>();
 type SpotLabel = { above: boolean; beside: boolean; offset: number };
@@ -94,7 +96,7 @@ function subtitle(p: Place) {
   return p.unit ? p.name : kinds[p.kind] ?? p.kind;
 }
 const PlaceTile = memo(function PlaceTile({
-  place: p, impact, caption, location, references, ring, dim, active, spotCaption, captionAbove, captionBeside, landmark, landmarkAbove,
+  place: p, impact, caption, location, references, motionEnabled, ring, dim, active, spotCaption, captionAbove, captionBeside, landmark, landmarkAbove,
 }: Tile['data']) {
   const mark = changes[p.change];
   const line = definitionLine(p);
@@ -104,6 +106,7 @@ const PlaceTile = memo(function PlaceTile({
     <div
       className={[
         'tile',
+        motionEnabled ? '' : 'nopan',
         p.change,
         dim ? 'dim' : '',
         active ? 'active' : '',
@@ -117,10 +120,11 @@ const PlaceTile = memo(function PlaceTile({
       data-impact={impact}
       title={[placeName(p), location, kinds[p.kind] ?? p.kind, mark, impact && impactText[impact],
         references === undefined ? undefined : references + ' 个不同引用来源',
-        references === undefined ? undefined : 'Ctrl + 拖动，仅移动此节点'].filter(Boolean).join(' · ')}
+        motionEnabled ? '拖动带动相连节点，按住 Ctrl 移动鼠标只移动此节点' : '节点固定，可在布局中开启动效'].filter(Boolean).join(' · ')}
       style={references === undefined ? undefined : {
-        '--diameter': `calc(var(--map-diameter) * ${ring})`,
-        '--rim': `calc(var(--map-rim) / ${ring})`,
+        '--ring': `calc(${equalRing} + var(--preview-contrast, var(--ring-contrast)) * ${ring})`,
+        '--diameter': 'calc(var(--map-diameter) * var(--ring))',
+        '--rim': 'calc(var(--map-rim) / var(--ring))',
       } as CSSProperties}
     >
       <NodeMark change={p.change} />
@@ -192,6 +196,7 @@ const edgeTypes = { arc: Arc };
 const nodeTypes = { place: ({ data }: NodeProps<Tile>) => <PlaceTile {...data} /> };
 interface Props {
   motionEnabled: boolean;
+  contrast?: number;
   settings?: LayoutSettings;
   layoutControl?: ReactNode;
   traces?: Trace[];
@@ -401,7 +406,7 @@ export default function Canvas(props: Props) {
   return <Scene {...props} layout={layout} />;
 }
 
-function Scene({ camera, places, links, selection, edge, select, expand, dark, allLinks, onDemand, spotlight, layout, impact, reveal, traces, traceFocus, suspendHover, layoutControl, settings, motionEnabled }:
+function Scene({ camera, places, links, selection, edge, select, expand, dark, allLinks, onDemand, spotlight, layout, impact, reveal, traces, traceFocus, suspendHover, layoutControl, settings, motionEnabled, contrast = 50 }:
   Props & { layout: NonNullable<ReturnType<typeof useGraphLayout>> }) {
   const holder = useRef<HTMLDivElement>(null);
   // The map fills the stage. The inspector changes only the usable area for
@@ -555,7 +560,7 @@ function Scene({ camera, places, links, selection, edge, select, expand, dark, a
       fitOverview(points);
   }, [camera, fitOverview, large, points, size.stage, spotlightKey]);
 
-  const geometry = useMemo(() => {
+  const topology = useMemo(() => {
     const byName = new Map<string, Place[]>();
     for (const p of places) {
       if (!byName.has(p.name)) byName.set(p.name, []);
@@ -576,12 +581,16 @@ function Scene({ camera, places, links, selection, edge, select, expand, dark, a
       for (const values of incident.values()) values.sort((a, b) => strength(b) - strength(a));
     }
     const counts = referenceCounts(places, shown);
-    const rings = new Map(places.map(({ id }) =>
-      [id, Math.min(large ? 1.46 : 1.2, 0.72 + 0.095 * Math.log2(1 + (counts.get(id) ?? 0)))]));
-    return { locations, ids, shown, incident, counts, rings, labels: captions(places),
+    const weights = new Map(places.map(({ id }) =>
+      [id, Math.min(large ? 1.46 : 1.2, 0.72 + 0.095 * Math.log2(1 + (counts.get(id) ?? 0))) - equalRing]));
+    return { locations, ids, shown, incident, counts, weights, labels: captions(places),
       main: new Set(large ? overviewLinks(shown, Math.min(58, Math.ceil(places.length / 3))) : []),
     };
   }, [large, links, places]);
+  const geometry = useMemo(() => ({
+    ...topology,
+    rings: new Map([...topology.weights].map(([id, weight]) => [id, equalRing + weight * contrast / 50])),
+  }), [topology, contrast]);
   // Spacing changes positions, not the graph. Bend only the links being drawn.
   const bendFor = useCallback((link: Link) => {
     const a = layout.slots.get(link.source)!, b = layout.slots.get(link.target)!;
@@ -590,7 +599,7 @@ function Scene({ camera, places, links, selection, edge, select, expand, dark, a
   const clearance = useMemo(() => ringClearance(layout.slots, geometry.rings, large ? 85 : 68),
     [layout.slots, geometry.rings, large]);
 
-  const { press, wire, cancel } = useRingDrag(view, layout.visible, geometry.incident, geometry.rings, clearance, layout.drop, leaveNode, motionEnabled);
+  const { press, track, wire, cancel } = useRingDrag(view, layout.visible, geometry.incident, geometry.rings, clearance, layout.drop, leaveNode, motionEnabled);
   const leaveUnlessHeld = useCallback(() => { if (!cancel.current) leaveNode(); }, [cancel, leaveNode]);
   const interactive = !suspendHover && !impact && (large || onDemand);
   const emphasis = spotlight?.id ?? selection ?? (interactive ? hovered ?? focused : undefined);
@@ -623,7 +632,8 @@ function Scene({ camera, places, links, selection, edge, select, expand, dark, a
   // Transform the viewport during a wheel gesture; rescale ring styles and labels only when it ends.
   const [gesture, setGesture] = useState<number>();
   const zoomLevel = gesture ?? view.zoom;
-  const overview = large && zoomLevel < 0.54;
+  const tiny = zoomLevel < 0.55;
+  const overview = large && tiny;
   // Keep edge geometry stable through small wheel deltas and every pan event.
   const paintZoom = large && !spotlight ? 2 ** (Math.round(Math.log2(zoomLevel) * 12) / 12) : zoomLevel;
   const previewDiameter = useMemo(() => frame ? ringClearance(frame, geometry.rings, clearance)
@@ -850,7 +860,8 @@ function Scene({ camera, places, links, selection, edge, select, expand, dark, a
       caption: geometry.labels[i],
       location: geometry.locations[i],
       references: geometry.counts.get(p.id),
-      ring: geometry.rings.get(p.id)!,
+      motionEnabled,
+      ring: geometry.weights.get(p.id)!,
       dim: Boolean((nodeEmphasis || edge) && !highlightedNodes.has(p.id)),
       active: p.id === selection || p.id === spotlight?.id,
       spotCaption: spotLabels.has(p.id),
@@ -860,7 +871,7 @@ function Scene({ camera, places, links, selection, edge, select, expand, dark, a
       landmarkAbove: landmarkLabels.get(p.id) ?? false,
     },
   })), [edge, impact, layout.visible, geometry, highlightedNodes, landmarkLabels, large, moduleMidY, nodeEmphasis, places, selection,
-    spotlight?.id, spotLabels]);
+    spotlight?.id, spotLabels, motionEnabled]);
   const nodes = useMemo(() => positions === layout.slots ? finalNodes :
     finalNodes.map((node) => ({ ...node, position: positions.get(node.data.place.id)! })),
   [positions, layout.slots, finalNodes]);
@@ -933,7 +944,7 @@ function Scene({ camera, places, links, selection, edge, select, expand, dark, a
   const moveOverNode = useCallback((event: MouseEvent, node: Tile) => {
     const id = node.data.place.id;
     // A ring may land under a stationary pointer as the graph mounts or refits.
-    if (moving.current || event.buttons || hoverTarget.current === id) return;
+    if (moving.current || cancel.current || event.buttons || hoverTarget.current === id) return;
     hoverTarget.current = id;
     window.clearTimeout(hoverTimer.current);
     hoverTimer.current = window.setTimeout(() => hover(id), 60);
@@ -965,8 +976,9 @@ function Scene({ camera, places, links, selection, edge, select, expand, dark, a
   const selectEdge = useCallback((_: unknown, item: Edge) => select(undefined, decodeURIComponent(item.id)), [select]);
   return (
     <div
+      onPointerMoveCapture={track}
       onPointerDownCapture={(e) => {
-        if (!frame && !spotlight && !impact && press(e)) window.clearTimeout(hoverTimer.current);
+        if (!frame && press(e)) window.clearTimeout(hoverTimer.current);
         tap.current = overview && !spotlight && !frame && e.isPrimary && (e.pointerType === 'touch' || innerWidth <= 850)
           ? nearest({ x: e.clientX, y: e.clientY }) : undefined;
       }}
@@ -985,6 +997,7 @@ function Scene({ camera, places, links, selection, edge, select, expand, dark, a
           '--diameter': diameter + 'px',
           '--map-zoom': paintZoom,
           '--map-diameter': diameter + 'px',
+          '--ring-contrast': contrast / 50,
           '--rim': rim,
           '--map-rim': large ? Math.min(5, rim) : rim,
           '--spot-label': Math.round(Math.min(176, 0.38 * Math.max(1, size.width)) / paintZoom) + 'px',
@@ -1004,7 +1017,7 @@ function Scene({ camera, places, links, selection, edge, select, expand, dark, a
           ? ' distant tiny mini'
           : zoomLevel < 0.48
           ? ' distant tiny compact'
-          : zoomLevel < 0.55
+          : tiny
           ? ' distant tiny'
           : zoomLevel < 0.82
           ? ' distant'

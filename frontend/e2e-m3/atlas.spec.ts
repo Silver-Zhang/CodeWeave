@@ -1223,7 +1223,8 @@ async function fileGraph(page: Page) {
 }
 
 for (const reducedMotion of ['no-preference', 'reduce'] as const) {
-  test('dragging a ring leaves it at the drop point with motion ' + reducedMotion, async ({ page }) => {
+  const fixed = reducedMotion === 'reduce';
+  test('dragging a ring ' + (fixed ? 'keeps nodes fixed with reduced motion' : 'moves every direct neighbor and preserves the drop'), async ({ page }) => {
     const { files, links, url } = await fileGraph(page);
     // Include reciprocal links, a self-reference and more than ten different neighbors.
     for (const peer of files.slice(1, 20)) links.push({ ...edge, source: peer.id, target: files[0].id });
@@ -1246,8 +1247,9 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
     await page.mouse.move(x + 60, y + 12, { steps: 5 });
     const shifted = page.locator('.react-flow__node[style*="translate:"]');
     const responders = page.locator('.react-flow__node.responding');
-    if (reducedMotion === 'reduce') {
-      await expect(shifted).toHaveCount(1);
+    if (fixed) {
+      await expect(page.getByText('节点固定', { exact: true })).toBeVisible();
+      await expect(shifted).toHaveCount(0);
       await expect(responders).toHaveCount(0);
       await expect(page.locator('.pull-links path')).toHaveCount(0);
     } else {
@@ -1257,13 +1259,13 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
         .map(el => el.getAttribute('data-id')).sort())).toEqual(expected);
       await expect(page.locator('.pull-links path')).toHaveCount(2);
     }
-    expect((await center()).x - x).toBeCloseTo(60, 1);
+    expect((await center()).x - x).toBeCloseTo(fixed ? 0 : 60, 1);
     await page.mouse.up();
     await expect(shifted).toHaveCount(0);
     await expect(page.locator('.tile.active, .ring-drag, .pull-links path, .responding')).toHaveCount(0);
     expect(await viewport.getAttribute('style')).toEqual(original);
-    await expect.poll(async () => (await center()).x).toBeCloseTo(x + 60, 1);
-    expect((await center()).y).toBeCloseTo(y + 12, 1);
+    await expect.poll(async () => (await center()).x).toBeCloseTo(fixed ? x : x + 60, 1);
+    expect((await center()).y).toBeCloseTo(fixed ? y : y + 12, 1);
     const { btn } = tools(page);
     await btn('布局').click();
     await btn('恢复默认').click();
@@ -1274,7 +1276,8 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
   });
 }
 
-test('Ctrl drag keeps every other ring fixed even on an occupied drop, for just one gesture', async ({ page }) => {
+for (const withButton of [false, true] as const)
+test('Ctrl drag locks neighbors on an occupied drop ' + (withButton ? 'with a left click' : 'without clicking'), async ({ page }) => {
   const { files, url } = await fileGraph(page);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.goto(url);
@@ -1292,13 +1295,16 @@ test('Ctrl drag keeps every other ring fixed even on an occupied drop, for just 
   const before = await positions(), start = await center('file0'), occupied = await center('file1');
   await page.mouse.move(start.x, start.y);
   await page.keyboard.down('Control');
-  await page.mouse.down();
-  await page.keyboard.up('Control');
+  if (withButton) {
+    await page.mouse.down();
+    await page.keyboard.up('Control');
+  }
   await page.mouse.move(occupied.x, occupied.y, { steps: 5 });
   await expect(page.locator('.pull-links path')).toHaveCount(2);
   await expect(page.locator('.responding')).toHaveCount(0);
   expect(await positions()).toEqual(before);
-  await page.mouse.up();
+  if (withButton) await page.mouse.up();
+  else await page.keyboard.up('Control');
   await expect(page.locator('.ring-drag, .pull-links path, .dragging, .tile.active')).toHaveCount(0);
   const end = await center('file0');
   expect(Math.hypot(end.x - occupied.x, end.y - occupied.y)).toBeGreaterThanOrEqual(end.radius + occupied.radius);
@@ -1337,13 +1343,63 @@ test('motion can be disabled without moving the graph or changing spacing', asyn
   await page.reload();
   await expect(page.locator('.static-map .tile')).toHaveCount(files.length);
   await expect(page.locator('.react-flow > canvas')).toHaveCount(0);
+  const saved = await positions();
+  const box = (await page.locator('[data-id="file0"] .orb').boundingBox())!;
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  for (const [ctrl, left] of [[false, true], [true, false], [true, true]]) {
+    await page.mouse.move(x, y);
+    if (ctrl) await page.keyboard.down('Control');
+    if (left) await page.mouse.down();
+    await page.mouse.move(x + 60, y + 12, { steps: 4 });
+    await expect(page.locator('.ring-drag, .pull-links path, .responding')).toHaveCount(0);
+    if (left) await page.mouse.up();
+    if (ctrl) await page.keyboard.up('Control');
+    expect(await positions()).toEqual(saved);
+  }
   await btn('功能').click();
   await btn('布局').click();
   await expect(toggle).not.toBeChecked();
-  await expect(page.getByRole('slider')).toHaveCount(0);
+  await expect(page.getByRole('slider', { name: '大小差异' })).toBeVisible();
+  await expect(page.getByRole('slider', { name: '簇间距' })).toHaveCount(0);
   await toggle.click();
   await expect(toggle).toBeChecked();
   await expect(page.locator('.static-map')).toHaveCount(0);
+});
+
+test('ring contrast changes sizes without moving nodes or dropping saved spacing', async ({ page }) => {
+  const { files, links, url } = await fileGraph(page);
+  for (const peer of files.slice(1, 20)) links.push({ ...edge, source: peer.id, target: files[0].id });
+  await page.addInitScript(() => {
+    const key = 'codeweave.atlas.layout.v1';
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ spacing: 60, cohesion: 40, separation: 35 }));
+  });
+  const { btn } = tools(page);
+  const slider = page.getByRole('slider', { name: '大小差异' });
+  const positions = () => page.locator('.react-flow__viewport, .react-flow__node')
+    .evaluateAll(rows => rows.map(el => (el as HTMLElement).style.transform));
+  const rings = page.locator('.tile .orb circle');
+  const ratio = () => rings.evaluateAll(rows => {
+    const sizes = rows.map(el => el.getBoundingClientRect().width);
+    return Math.max(...sizes) / Math.min(...sizes);
+  });
+  await page.goto(url);
+  await expect(rings).toHaveCount(files.length);
+  const initial = await positions(), regular = await ratio();
+  expect(regular).toBeGreaterThan(1.1);
+  await btn('布局').click();
+  await expect(slider).toHaveValue('50');
+  await slider.press('Home');
+  await expect.poll(ratio).toBeCloseTo(1, 2);
+  expect(await positions()).toEqual(initial);
+  await slider.press('End');
+  await expect.poll(ratio).toBeGreaterThan(regular);
+  expect(await positions()).toEqual(initial);
+  await page.reload();
+  await btn('布局').click();
+  await expect(slider).toHaveValue('100');
+  await expect(page.getByRole('slider', { name: '簇间距' })).toHaveValue('60');
+  await btn('恢复默认').click();
+  await expect(slider).toHaveValue('50');
 });
 
 test('file layout controls reflow in place and remember only the local preference', async ({ page }) => {

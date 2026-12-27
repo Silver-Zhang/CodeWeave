@@ -788,6 +788,7 @@ export default function Workspace({
           <Canvas
             key={graphRoot ? graphView : stack.length}
             motionEnabled={motion}
+            contrast={settings.contrast}
             settings={fileMap ? settings : undefined}
             layoutControl={graphRoot && !spot &&
               <LayoutControls settings={settings} motion={motion} onMotionChange={changeMotion}

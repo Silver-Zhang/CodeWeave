@@ -8,7 +8,7 @@ from codeweave.index import IndexError
 from codeweave.snapshot import ENV
 
 
-def create_demo(destination: Path, examples: Path) -> Path:
+def create_demo(destination: Path, examples: Path, *, compare: bool = False) -> Path:
     destination = destination.absolute()
     if destination.exists():
         if not (destination/'compile_commands.json').is_file():
@@ -28,4 +28,9 @@ def create_demo(destination: Path, examples: Path) -> Path:
     git('config','user.email','demo@example.invalid')
     git('add','--','main.cpp','worker.cpp','shared.hpp','config.hpp','README.md','compile_commands.json')
     git('commit','-m','Owned demo baseline')
+    if compare:
+        git('tag', 'v1')
+        source = destination/'main.cpp'
+        source.write_text(source.read_text().replace('return alpha();', 'return beta();'))
+        git('commit', '-m', 'Route choose through beta', '--', 'main.cpp')
     return destination

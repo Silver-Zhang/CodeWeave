@@ -1,3 +1,4 @@
+import './style.css';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Background, Controls, MarkerType, ReactFlow } from '@xyflow/react';
 import { api, type Entity, type Graph, type Page, type Source, type Status, type IndexEntry, type ChangeEvent } from './api';

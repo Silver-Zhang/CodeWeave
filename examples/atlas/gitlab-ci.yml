@@ -1,0 +1,41 @@
+# Example for a trusted, centrally managed pipeline with a project-isolated
+# mirror, profile recipes, and storage. Keep these out of untrusted MR jobs.
+codeweave-atlas:
+  stage: .post
+  tags: [codeweave]
+  resource_group: "codeweave-$CI_PROJECT_ID"
+  allow_failure: true
+  variables:
+    GIT_STRATEGY: none
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web"'
+      when: always
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID && $CI_MERGE_REQUEST_TARGET_PROJECT_ID == $CI_PROJECT_ID'
+      when: always
+  script:
+    - |
+      set -eu
+      umask 077
+      cd "${CODEWEAVE_HOME:?Set the private project directory}"
+      python3 -I -c 'import json,os,sys; sys.exit(str(json.load(open("atlas.json"))["project"]) != os.environ["CI_PROJECT_ID"])'
+      case "$CI_PIPELINE_SOURCE" in
+        merge_request_event)
+          case "$CI_MERGE_REQUEST_EVENT_TYPE" in
+            detached) head=$CI_COMMIT_SHA ;;
+            merged_result|merge_train) head=${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:?Missing source head} ;;
+            *) exit 2 ;;
+          esac
+          set -- --revision "${CI_MERGE_REQUEST_DIFF_BASE_SHA:?Missing MR base}" --revision "$head"
+          ;;
+        push)
+          case "$CI_COMMIT_BEFORE_SHA" in
+            *[!0]*) set -- --revision "$CI_COMMIT_SHA" --after "$CI_COMMIT_BEFORE_SHA" ;;
+            *) set -- --revision "$CI_COMMIT_SHA" --history ;;
+          esac
+          ;;
+        web) set -- --revision "$CI_COMMIT_SHA" --history ;;
+        *) exit 2 ;;
+      esac
+      # Keep paths and diagnostics private. Publish no source-bearing artifacts.
+      python3 -I -m codeweave atlas build --config atlas.json --database atlas.sqlite3 "$@" \
+        > "${CI_JOB_ID:?}.json" 2> "${CI_JOB_ID}.err"

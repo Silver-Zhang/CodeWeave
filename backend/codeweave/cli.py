@@ -29,11 +29,21 @@ def main() -> None:
     subparsers = parser.add_subparsers(dest="command", required=True, parser_class=JsonArgumentParser)
     subparsers.add_parser("version", help="Show package version")
     serve = subparsers.add_parser("serve", help="Start the read-only local API")
-    serve.add_argument("--database", type=Path, required=True)
+    serve.add_argument("--database", type=Path)
+    serve.add_argument("--atlas", type=Path, help="Versioned project atlas")
     serve.add_argument("--port", type=int, default=8000)
     serve.add_argument("--frontend", type=Path, help="Trusted Vite dist directory to serve at /")
     serve.add_argument('--workspace-state',type=Path)
     serve.add_argument('--allow-workspace-refresh',action='store_true')
+    atlas = subparsers.add_parser("atlas", help="Build and query a versioned Git code map")
+    atlas.add_argument("action", choices=("build", "query", "mcp"))
+    atlas.add_argument("--database", type=Path, required=True)
+    atlas.add_argument("--config", type=Path)
+    atlas.add_argument("--revision", action="append", default=[])
+    atlas.add_argument("--history", action="store_true", help="All available ancestors, oldest first")
+    atlas.add_argument("--after", help="Only commits newly reachable since this ref (exclusive)")
+    atlas.add_argument("--jobs", type=int, default=2)
+    atlas.add_argument("--request", help="JSON query, for example '{\"op\":\"versions\"}'")
     workspace = subparsers.add_parser('workspace',help='Configure and refresh a saved local workspace')
     workspace.add_argument('action',choices=['configure','status','refresh','head','attempt','cancel'])
     workspace.add_argument('request_id',nargs='?')
@@ -105,7 +115,26 @@ def main() -> None:
             from codeweave.app import create_app
             if not 1 <= args.port <= 65535:
                 raise ValueError("port must be 1..65535")
-            uvicorn.run(create_app(args.database, args.frontend,args.workspace_state,args.allow_workspace_refresh), host="127.0.0.1", port=args.port, reload=False)
+            if not (args.database or args.atlas or args.workspace_state):
+                parser.error("serve needs --database, --atlas or --workspace-state")
+            uvicorn.run(create_app(args.database, args.frontend, args.workspace_state,
+                                   args.allow_workspace_refresh, args.atlas), host="127.0.0.1", port=args.port, reload=False)
+        elif args.command == "atlas":
+            if args.action == "build":
+                from codeweave.atlas_build import build
+                if not args.config:
+                    parser.error("atlas build requires --config")
+                reports = build(args.database, args.config, args.revision, jobs=args.jobs,
+                                history=args.history, after=args.after)
+                _json(reports)
+                if any(not r["published"] or any(p["state"] != "ready" for p in r["profiles"]) for r in reports):
+                    raise SystemExit(1)
+            elif args.action == "mcp":
+                from codeweave.atlas_mcp import serve
+                serve(args.database)
+            else:
+                from codeweave.atlas import query as atlas_query
+                _json(atlas_query(args.database, json.loads(args.request or '{"op":"versions"}')))
         elif args.command in {'workspace','open'}:
             from codeweave.workspace import Workspace,configure
             state=args.state_dir

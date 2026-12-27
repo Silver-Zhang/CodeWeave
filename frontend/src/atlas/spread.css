@@ -1,0 +1,39 @@
+.atlas .spread-lines{display:none}
+.atlas .tree-sheet.spread{
+ display:block;position:relative;width:var(--sw);height:var(--sh);padding:0
+}
+.atlas .tree-sheet.spread :is(ul,li[data-branch]){display:contents;animation:none}
+.atlas .tree-sheet.spread :is(ul,li,.call-branch)::before,
+.atlas .tree-sheet.spread li::after,.atlas .tree-sheet.spread .twig-line{display:none}
+.atlas .tree-sheet.spread :is(.tree-root,.twig,li:not([data-branch]),li[data-branch]>.call-branch){
+ position:absolute;top:var(--ty);left:var(--tx);transform:none;margin:0;
+}
+.atlas .tree-sheet.spread .tree-root{padding:0 10px}
+.atlas .tree-sheet.spread .twig[data-place]:has(button){width:max-content;max-width:280px;min-width:var(--west-col,0)}
+.atlas .tree-sheet.spread .twig.west,.atlas .tree-sheet.spread .twig.west button:first-child{flex-direction:row-reverse}
+.atlas .tree-sheet.spread .twig.west button:first-child{flex:0 1 auto}
+.atlas .tree-sheet.spread .twig.west button:first-child .glyph{transform:rotate(90deg)}
+.atlas .tree-sheet.spread .twig.west[data-open=true] button:first-child .glyph{transform:none}
+.atlas .tree-sheet.spread li:not([data-branch]){width:max-content;max-width:240px;align-items:center;padding:0}
+.atlas .spread .spread-lines{display:block;position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:var(--branch);stroke-width:1;pointer-events:none}
+.atlas .tree-sheet.spread .call-branch{padding-left:8px}
+.atlas .tree-sheet.spread .call-arrows{z-index:auto}
+.atlas .tree-sheet.spread .twig:not([data-open=true],[aria-current=true],:hover,:focus-within),
+.atlas .tree-sheet.spread .call-branch{background:var(--surface)}
+
+/* Tint only the short branch into a marked row, never a shared rail or call arrow. */
+.atlas .tree-sheet li:has(>.twig[data-impact=origin]){--twig-edge:3px solid var(--gold)}
+.atlas .tree-sheet li:has(>.twig[data-impact=hit]){--twig-edge:2px solid var(--blue)}
+.atlas .tree-sheet li:has(>.twig[data-impact=indirect]){--twig-edge:2px dashed var(--wire)}
+.atlas .tree-sheet:not(.spread) li:has(>.twig[data-impact])::before{border-bottom:var(--twig-edge)}
+.atlas .spread .twig[data-impact]::before{
+ content:"";position:absolute;pointer-events:none;top:50%;transform:translateY(-50%);
+ right:calc(100% + 3px);width:13px;border-top:var(--twig-edge)
+}
+.atlas .spread .twig.west[data-impact]::before{right:auto;left:calc(100% + 3px)}
+@container (max-width:760px){
+ /* Deep rows stop indenting. Reuse the last gutter, without shifting the text. */
+ .atlas .tree-sheet ul ul ul ul ul li:has(>.twig[data-impact])::before{
+  display:block;left:-10px;width:10px;border-left:0;border-radius:0
+ }
+}

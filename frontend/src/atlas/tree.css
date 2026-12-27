@@ -1,0 +1,190 @@
+.atlas .map-mode .glyph{display:none}
+.atlas .hierarchy .trail {
+  position:static; flex:none; max-width:100%; border-radius:0; padding:4px 18px;
+  background:var(--surface); border-bottom:1px solid var(--line)
+}
+.atlas .hierarchy .trail:has(.crumbs button:only-child){display:none}
+.atlas .hierarchy .stage{container-type:size}
+.atlas .hierarchy .zoom{z-index:2}
+.atlas .tree-map {
+  --branch:color-mix(in srgb,var(--wire) 49%,var(--surface));
+  --step:36px;
+  flex:1;min-width:0;overflow:auto;overscroll-behavior:contain;
+  background:var(--surface);cursor:grab;overflow-anchor:none;
+}
+.atlas .tree-map:active{cursor:grabbing}
+.atlas .tree-map :is(.tree-root,.call-branch,.directory-count){cursor:auto}
+.atlas .tree-paper{box-sizing:content-box;min-width:100cqw;min-height:100%;padding:var(--gutter)}
+@container (width > 760px){.atlas .tree-paper{width:max-content}}
+.atlas .tree-sheet {
+  zoom:var(--tree-zoom);
+  --half:min(calc(var(--rows) * var(--step) / 2), max(40px, 50cqh - 28px));
+  display:flex;align-items:flex-start;box-sizing:border-box;width:max-content;
+  padding:max(24px, calc(50cqh - var(--half))) 36px 28px clamp(28px, 33cqw - 142px, 390px);
+}
+.atlas .tree-root {
+  display:flex;align-items:center;gap:9px;color:var(--ink);font-size:16px;
+  top:var(--half);transform:translateY(-50%);max-width:210px;overflow-wrap:anywhere;position:relative;padding-right:20px;
+}
+.atlas .tree-root svg{color:var(--blue)}
+.atlas .tree-sheet ul {list-style:none;padding:0 0 0 28px;margin:0;position:relative}
+.atlas .tree-sheet li {display:flex;position:relative;align-items:flex-start;min-height:var(--step);padding-left:22px}
+.atlas .tree-sheet ul::before, .atlas .tree-sheet li::before,.atlas .tree-sheet li::after {
+  content:"";position:absolute;box-sizing:border-box;left:0;pointer-events:none;
+}
+.atlas .tree-sheet ul::before {top:calc(var(--step) / 2 - 1px);width:28px;border-top:1px solid var(--branch)}
+.atlas .tree-sheet li::before {
+  width:19px;left:0;top:0;height:calc(var(--step) / 2);border-left:1px solid var(--branch);border-bottom:1px solid var(--branch)
+}
+.atlas .tree-sheet li::after {top:calc(var(--step) / 2);bottom:0;border-left:1px solid var(--branch)}
+.atlas .tree-sheet li:first-child::before {top:0;border-left:0}
+.atlas .tree-sheet li:last-child::after {display:none}
+.atlas .tree-sheet li:last-child:not(:first-child)::before {border-bottom-left-radius:7px}
+.atlas .tree-sheet>ul::before {top:var(--half)}
+.atlas .tree-sheet>ul>li:first-child:not(:last-child)::after {
+  border-top:1px solid var(--branch);width:10px;border-top-left-radius:7px
+}
+.atlas .tree-sheet>ul>li:first-child:not(:last-child)::before {left:9px;width:10px}
+.atlas .twig {
+  display:flex;align-items:center;border-radius:7px;position:relative;
+  min-width:185px;max-width:342px;min-height:calc(var(--step) - 2px);
+}
+.atlas .twig:hover,.atlas .twig:focus-within{background:var(--light)}
+.atlas .twig[data-open=true]{color:var(--blue);background:color-mix(in srgb,var(--tint) 52%,transparent)}
+.atlas .twig[aria-current=true]{color:var(--blue);background:var(--tint)}
+.atlas .twig button:first-child{
+  min-width:0;flex:auto;display:flex;align-items:center;gap:8px;text-align:start;
+  font-size:14px;padding:5px 7px;min-height:calc(var(--step) - 2px)
+}
+.atlas .twig button:first-child:hover{background:transparent}
+.atlas .twig button:first-child span{overflow-wrap:anywhere}
+.atlas .twig button:first-child .glyph {width:15px;color:var(--quiet);transform:rotate(-90deg)}
+.atlas .twig[data-open=true] button:first-child .glyph {transform:none;color:inherit}
+.atlas .twig .orb {width:16px;height:16px;--rim:2;color:var(--quiet)}
+.atlas .twig .mark-unchanged {width:11px;height:11px;margin:0 2px;--rim:2.6;color:var(--wire)}
+.atlas .twig .mark-added{color:var(--green)}
+.atlas .twig .mark-removed{color:var(--red)}
+.atlas .twig :is(.mark-modified,.mark-moved){color:var(--gold)}
+.atlas .twig[aria-current=true] .mark-unchanged{color:var(--blue)}
+.atlas .twig button+button {opacity:0;padding:5px 7px;color:var(--quiet)}
+.atlas .twig:is(:hover,:focus-within,[aria-current=true],[data-open=true]) button+button {opacity:1}
+.atlas .tree-sheet li.directory-count{align-items:center;padding-inline-start:28px;font-variant-numeric:tabular-nums}
+.atlas .tree-map .more-branches {color:var(--blue);font-size:12px}
+@media(hover:none){.atlas .twig button+button{opacity:1}}
+@media(prefers-reduced-motion:no-preference){
+  .atlas .twig,.atlas .twig button+button,.atlas .twig button:first-child .glyph{transition:color .14s,background-color .14s,opacity .14s,transform .17s}
+  .atlas .twig+ul{animation:atlas-in .16s ease-out}
+}
+/* Let the trailing branch grow alongside its siblings. Earlier open
+   branches stay in flow so multiple expanded subtrees cannot overlap. */
+@container (width > 760px){
+  .atlas .tree-sheet.located{padding-top:48px;padding-left:clamp(28px,10cqw,140px)}
+  .atlas .tree-sheet .twig:has(.call-trigger){width:100%}
+  .atlas .tree-sheet .twig:has(button+button:not(.call-trigger)){width:205px}
+  /* A wider sibling can push the next column past the end of this row. */
+  .atlas .twig-line{flex:1;border-top:1px solid var(--branch);margin-top:calc(var(--step) / 2 - 1px)}
+  .atlas .tree-sheet li[data-branch=true]>ul{position:absolute;top:0;left:100%;width:max-content;padding-bottom:22px}
+  .atlas .tree-sheet li:has(~ li[data-branch=true]) ul{position:relative;left:auto}
+}
+@container (max-width:760px){
+  .atlas .tree-sheet{--step:42px;display:block;width:100cqw;padding:14px 12px}
+  .atlas .tree-root{top:auto;transform:none;padding:6px 4px 10px;max-width:none;font-size:15px}
+  .atlas .tree-sheet ul{padding-left:10px}
+  .atlas .tree-sheet ul::before{display:none}
+  .atlas .tree-sheet li{display:block;padding-left:12px}
+  .atlas .tree-sheet>ul>li:first-child:not(:last-child)::before,.atlas .tree-sheet li::before,.atlas .tree-sheet li:first-child::before {
+    left:0;top:0;bottom:auto;height:calc(var(--step) / 2);width:12px;
+    border-left:1px solid var(--branch);border-bottom-left-radius:5px
+  }
+  .atlas .tree-sheet>ul>li:first-child:not(:last-child)::after,.atlas .tree-sheet li::after,.atlas .tree-sheet li:first-child::after{
+    top:calc(var(--step) / 2);border-radius:0;border-top:none
+  }
+  .atlas .tree-sheet ul ul ul ul ul{padding-left:0}
+  .atlas .tree-sheet ul ul ul ul ul li{padding-left:0}
+  .atlas .tree-sheet ul ul ul ul ul li::before,.atlas .tree-sheet ul ul ul ul ul li::after{display:none}
+  .atlas .twig{min-width:0;max-width:none}
+  .atlas .twig button+button{opacity:1;min-width:40px;min-height:40px}
+}
+@media(max-width:650px){
+  .atlas .hierarchy .trail{padding:2px 8px}
+  .atlas .controls .map-mode button{padding:5px}
+  .atlas .controls .map-mode span{display:none}
+  .atlas .controls .map-mode .glyph{display:block}
+  .atlas .controls .compact-action,.atlas .controls .nav-tools button{padding:5px}
+  .atlas .controls .nav-tools{gap:0}
+  .atlas .controls .strip:not(.map-mode) button{padding-inline:4px}
+  .atlas .controls{padding-inline:5px}
+}
+.atlas .twig button.call-trigger{opacity:1;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:12px}
+.atlas .twig .call-trigger[aria-expanded=true]{color:var(--blue)}
+.atlas .call-branch{
+  position:relative;box-sizing:border-box;width:350px;flex:none;padding:0 0 20px 24px;
+  overflow-wrap:anywhere;color:var(--ink)
+}
+.atlas .call-branch::before{
+  content:"";position:absolute;left:0;top:calc(var(--step)/2 - 1px);
+  width:16px;border-top:1px solid var(--blue)
+}
+.atlas .call-branch>.bar{position:sticky;top:0;z-index:1;background:var(--surface);min-height:var(--step);justify-content:space-between;gap:2px}
+.atlas .call-branch .strip{flex:none;gap:0;padding:2px}
+.atlas .call-branch .bar button{display:flex;align-items:center;padding:3px 7px;font-size:12px}
+.atlas .call-branch>.bar>button{color:var(--quiet);padding:5px}
+.atlas .call-branch>.bar strong{min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:13px;font-weight:600;white-space:nowrap}
+.atlas .call-branch>small{display:block;padding:6px 0}
+.atlas .call-branch summary{cursor:pointer;padding:9px 0 3px;color:var(--quiet);font-size:12px;font-weight:600}
+.atlas .call-branch summary::marker{font-size:10px}
+.atlas .call-branch summary small{font-weight:400;margin-left:4px}
+.atlas .call-branch summary .call-parent{white-space:nowrap;margin-left:8px}
+.atlas .call-branch details:not([open]) summary .call-parent{display:none}
+.atlas .call-branch details{position:relative}
+.atlas .call-row[aria-current=true]{color:var(--blue);background:var(--tint)}
+.atlas .call-row::before{
+  content:"";position:absolute;left:5px;top:0;height:100%;width:8px;border-left:1px solid var(--branch)
+}
+.atlas .call-row:last-child::before{height:50%;border-bottom:1px solid var(--branch);border-bottom-left-radius:5px}
+.atlas .call-row:not(:last-child)::after{content:"";position:absolute;left:6px;top:50%;width:7px;border-top:1px solid var(--branch)}
+.atlas .call-row{position:relative;display:flex;align-items:center;gap:7px;width:100%;padding:6px 6px 6px 17px;text-align:left}
+.atlas .call-row span:first-child{color:var(--blue);font-size:17px}
+.atlas .call-row span+span{min-width:0;flex:1;line-height:1.35}
+.atlas .call-row small{white-space:nowrap}
+.atlas .call-row:is(:hover,:focus-visible) .site-action{color:var(--blue)}
+@container (width > 760px){
+  .atlas .tree-sheet li[data-branch=true]>.call-branch{position:absolute;top:0;left:100%}
+  .atlas .tree-sheet li:has(~ li[data-branch=true]) .call-branch{position:relative;left:auto}
+}
+@container (max-width:760px){
+  .atlas .call-branch{width:auto;padding:0 0 10px 10px;border-left:1px solid var(--branch);margin:0 0 6px 12px}
+  .atlas .call-branch::before{width:7px}
+  .atlas .call-branch .bar{flex-wrap:nowrap}
+  .atlas .call-branch .bar strong{font-size:12px}
+  .atlas .call-branch .bar .strip button{padding-inline:3px}
+  .atlas .call-branch .bar button{padding:5px}
+  .atlas .call-row{min-height:40px}
+}
+@media(prefers-reduced-motion:no-preference){
+  .atlas .call-branch{animation:atlas-in .16s ease-out}
+}
+.atlas .tree-root:has(.entry-guide){display:grid;grid-template-columns:auto 1fr;gap:4px 8px}
+.atlas .entry-guide{
+  grid-column:2;justify-self:start;color:var(--blue);font-size:12px;
+  padding:2px 7px;margin-left:-7px;background:var(--tint);white-space:nowrap
+}
+.atlas .search-hit{display:flex;align-items:center;gap:3px;border-bottom:1px solid var(--line)}
+.atlas .search-hit .row{min-width:0;overflow-wrap:anywhere}
+.atlas .search-hit .result-path{color:var(--blue);margin-top:5px}
+.atlas .search-hit button+button{
+  display:flex;flex-direction:column;align-items:center;flex:none;
+  color:var(--quiet);font-size:12px;padding:6px
+}
+.atlas .call-row span small{white-space:normal;font-variant-numeric:tabular-nums}
+.atlas .tree-map .call-row .removed{color:var(--red)}
+.atlas .tree-map .call-row .added{color:var(--green)}
+.atlas .tree-map .call-row .modified{color:var(--gold)}
+.atlas .call-branch .more-branches{margin-top:8px}
+.atlas .tree-sheet{position:relative}
+.atlas .call-arrows{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:1;color:var(--blue)}
+.atlas .call-arrows>path{stroke:currentColor;fill:none;stroke-width:1.4;stroke-linejoin:round;opacity:.66}
+.atlas .call-arrows>path.call-guide{stroke-dasharray:3 4;opacity:.5}
+.atlas .call-arrows>path[aria-current=true]{opacity:1;stroke-width:2}
+.atlas .call-parent[hidden]{display:none}
+.atlas .call-parent{color:var(--quiet)}

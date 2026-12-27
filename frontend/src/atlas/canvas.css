@@ -1,0 +1,268 @@
+.atlas .canvas.large-map.overview-map .react-flow__node .tile strong,
+.atlas .canvas.large-map.overview-map .react-flow__node .tile small {
+  display: none;
+}
+
+.atlas .canvas.large-map.overview-map .react-flow__node:is(:hover, :focus-visible) .tile strong,
+.atlas .canvas.large-map.overview-map .react-flow__node .tile.active strong {
+  display: block;
+  font-size: var(--caption);
+  max-width: 22ch;
+  line-height: 1.25;
+}
+
+.atlas .canvas.large-map.overview-map:not(.spotlight-map) .tile.landmark-caption:not(.dim) strong {
+  display: block !important;
+  position: absolute;
+  top: calc(22px + var(--diameter) / 2 + var(--caption) / 4);
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: var(--landmark-label);
+  font-size: calc(var(--caption) * .87);
+  line-height: 1.25;
+}
+
+.atlas .canvas.large-map.overview-map:not(.spotlight-map) .tile.landmark-above:not(.dim) strong {
+  top: auto;
+  bottom: calc(60px + var(--diameter) / 2 + var(--caption) / 4);
+}
+
+.atlas .canvas.large-map .react-flow__node:focus-visible .tile .orb {
+  color: var(--blue);
+}
+
+/* Keep the ring hit area separate from the invisible tile and edge boxes. */
+.atlas .canvas.large-map.overview-map .react-flow__node,
+.atlas .canvas.large-map.overview-map .tile,
+.atlas .canvas.large-map.overview-map .react-flow__edge-path,
+.atlas .canvas.large-map.overview-map .react-flow__edge:not(.focused-call) .react-flow__edge-interaction {
+  pointer-events: none !important;
+}
+
+.atlas .canvas.large-map.overview-map .tile .orb {
+  pointer-events: none;
+}
+
+.atlas .canvas.large-map.overview-map .tile .orb circle {
+  pointer-events: all;
+}
+
+.atlas .canvas.spotlight-map .react-flow__node .tile.dim {
+  opacity: .24;
+}
+
+.atlas .canvas.spotlight-map .react-flow__node .tile.dim strong,
+.atlas .canvas.spotlight-map .react-flow__node .tile small {
+  display: none;
+}
+
+.atlas .canvas.spotlight-map .react-flow__node .tile.spot-caption strong {
+  display: block !important;
+  position: absolute;
+  top: calc(22px + var(--diameter) / 2 + var(--caption) / 3);
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: var(--caption);
+  max-width: min(16ch, var(--spot-label));
+  line-height: 1.25;
+}
+
+.atlas .canvas.spotlight-map .react-flow__node .tile.caption-above strong {
+  top: auto;
+  bottom: calc(60px + var(--diameter) / 2 + var(--caption) / 3);
+}
+
+@media (max-height: 480px) {
+  .atlas .workspace:has(> .stage > .canvas.large-map) > .trail {
+    position: static;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .atlas .canvas.motion-map .react-flow__node {
+    transition: transform 160ms ease-out;
+  }
+}
+
+.atlas .canvas.reading-map .react-flow__node .tile strong {
+  display: none;
+  position: absolute;
+  top: calc(22px + var(--diameter) / 2 + 20px);
+  left: 50%;
+  transform: translate(-50%, -50%);
+  max-width: 152px;
+  font-size: clamp(11px, calc(var(--caption) * 1.1), 23px);
+  line-height: 1.25;
+}
+.atlas .canvas.reading-map .tile.landmark-above strong {
+  top: calc(22px - var(--diameter) / 2 - 20px);
+}
+.atlas .canvas.reading-map .react-flow__node .tile:is(.landmark-caption, .active) strong,
+.atlas .canvas.reading-map .react-flow__node:is(:hover, :focus-visible) .tile strong {
+  display: block;
+}
+.atlas .canvas.reading-map .react-flow__node:is(:hover, :focus-visible) {
+  z-index: 7 !important;
+}
+.atlas .canvas.reading-map .tile small {
+  position: absolute;
+  top: calc(22px + var(--diameter) / 2 + 36px);
+}
+.atlas .canvas.reading-map .tile.landmark-above small {
+  top: auto;
+  bottom: calc(60px + var(--diameter) / 2 + 36px);
+}
+
+.atlas .file-key, .atlas .file-key > *, .atlas .controls .link-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.atlas .file-key { margin-inline: auto; gap: 14px; color: var(--quiet) }
+.atlas .file-key button { order: 1 }
+.atlas .file-key svg { width: 14px; height: 14px }
+.atlas .file-key .file-change { color: var(--gold) }
+.atlas .file-key .key-short { display: none }
+.atlas .controls .file-key button { padding: 3px 4px; color: var(--blue) }
+
+.atlas .controls .link-toggle::before {
+  content: "";
+  width: 24px;
+  height: 14px;
+  border-radius: 8px;
+  background: radial-gradient(circle at 7px center, var(--surface) 4.5px, transparent 5.5px) var(--quiet);
+}
+.atlas .controls .link-toggle[aria-pressed=true]::before {
+  background: radial-gradient(circle at 17px center, var(--surface) 4.5px, transparent 5.5px) var(--blue);
+}
+@media(max-width: 1200px) {
+  .atlas .file-key { order: 1; flex-basis: 100%; gap: 8px; padding-inline: 4px }
+  .atlas .file-key button { margin-left: auto }
+}
+@media(max-width: 490px) {
+  .atlas .file-key:has(.file-change) { display: contents }
+  .atlas .file-key:has(.file-change) button { order: 0; min-height: 33px }
+  .atlas .file-key:has(.file-change) button svg,
+  .atlas .file-key:has(.file-change) .key-full { display: none }
+  .atlas .file-key:has(.file-change) .key-short { display: inline }
+  .atlas .file-key .file-change { margin-left: 7px }
+  .atlas .controls:has(.file-change) .nav-tools button { padding-inline: 3px }
+}
+@media(max-width: 379px) {
+  .atlas .file-key { gap: 5px; padding: 0; flex-wrap: wrap }
+  .atlas .file-key button svg { display: none }
+  .atlas .controls:has(.file-key) .nav-tools button { padding-inline: 2px }
+}
+@media(max-width: 386px) {
+  .atlas .file-key:has(.file-change) .key-detail,
+  .atlas .controls:has(.file-change) .link-toggle::before { display: none }
+  .atlas .controls:has(.file-change) { gap: 2px 1px; padding-inline: 3px }
+  .atlas .file-key .file-change { gap: 2px; margin-left: 4px }
+  .atlas .file-key .key-short { font-size: 11px; word-spacing: -2px }
+}
+.atlas .canvas.overview-map .tile.landmark-caption strong {
+  pointer-events: auto;
+}
+.atlas .impact-lines{position:absolute;overflow:visible;pointer-events:none}
+.atlas .canvas .tile .orb circle{pointer-events:all}
+.atlas .canvas .pull-links{position:absolute;overflow:visible;pointer-events:none;opacity:.65;z-index:-1}
+.atlas .static-map .react-flow * { animation: none !important; transition: none !important }
+.atlas .static-map .react-flow .tile .orb { scale: none !important }
+.atlas .ring-drag .react-flow__edges,.atlas .ring-drag .react-flow__viewport-portal>svg:not(.pull-links){visibility:hidden}
+
+.atlas .canvas.ring-drag:active::after {
+  content: ""; position: absolute; inset: 0; z-index: 8; cursor: grabbing;
+}
+.atlas .canvas .react-flow__node.dragging { z-index: 10 !important }
+.atlas .canvas .react-flow__node.dragging .orb {
+  border-radius: 50%;
+  box-shadow: 0 0 0 calc(4px / var(--map-zoom)) color-mix(in srgb, currentColor 18%, transparent);
+}
+
+.atlas .canvas .react-flow__node.dragging .tile strong {
+  display: block !important;
+  position: absolute;
+  inset: calc(22px + var(--diameter) / 2 + var(--caption) * .65) auto auto 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 22ch;
+  padding: .15em .45em;
+  border-radius: .4em;
+  background: var(--surface);
+  box-shadow: 0 0 0 .08em var(--line);
+  color: var(--ink);
+  font-size: var(--caption);
+  pointer-events: none;
+}
+.atlas .stage[data-side="A"] .file-map .tile:is(.modified,.moved):not(.active,:hover) .orb circle {
+  fill: color-mix(in srgb, var(--red) 14%, var(--back));
+}
+.atlas .stage[data-side="B"] .file-map .tile:is(.modified,.moved):not(.active,:hover) .orb circle {
+  fill: color-mix(in srgb, var(--green) 14%, var(--back));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .atlas .canvas:not(.ring-drag) .reflowing .react-flow__node:not(.dragging) {
+    transition: transform 200ms cubic-bezier(.22,.68,.3,1);
+  }
+  .atlas .reflow-dense::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    pointer-events: none;
+    background: var(--back);
+    animation: atlas-wash 160ms ease-out;
+    opacity: 0;
+  }
+  @keyframes atlas-wash { from { opacity: .28 } }
+  .atlas .reflowing .react-flow__nodes { animation: atlas-settle 240ms }
+  @keyframes atlas-settle {
+    from { opacity: .94 }
+  }
+  .atlas .reflowing :is(.react-flow__edges, .react-flow__viewport-portal) {
+    animation: atlas-reconnect 240ms;
+  }
+  @keyframes atlas-reconnect {
+    0%, 65% { opacity: 0 }
+  }
+  .atlas .canvas.file-map .tile .orb { transition: scale 140ms, box-shadow 140ms }
+  .atlas .canvas.file-map .tile:is(:hover,.active,.added,.removed) .orb { transition-property: color, scale, box-shadow }
+  .atlas .stage[data-side] .file-map .tile:is(.modified,.moved) .orb circle { transition: fill 150ms }
+  .atlas .canvas.file-map .tile:is(:hover, .active) .orb circle { transition: fill 130ms, stroke-width 130ms }
+  .atlas .canvas.file-map .tile:hover .orb { scale: 1.06 }
+  .atlas .canvas .react-flow__node.dragging .orb { scale: 1.08 }
+  .atlas .canvas.graph-hover .react-flow__edges { animation: atlas-link-in 125ms ease-out }
+  @keyframes atlas-link-in {
+    from { stroke-opacity: 0 }
+  }
+  .atlas .canvas.file-map .locating .tile.active .orb {
+    border-radius: 50%;
+    animation: atlas-locate 420ms 190ms ease-out;
+  }
+  @keyframes atlas-locate {
+    from { box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 42%, transparent) }
+    to { box-shadow: 0 0 0 13px transparent }
+  }
+  .atlas .controls .strip button[aria-pressed] { transition: background-color 150ms, color 150ms }
+  @starting-style {
+    .atlas .canvas.file-map .tile:is(.added,.removed) .orb { color: var(--wire) }
+  }
+}
+
+
+/* One quiet outline for the selected file. Only direct, pulled peers respond. */
+.atlas .file-map .tile:where(:hover, .active) .orb,
+.atlas .file-map .react-flow__node:where(:focus-visible) .orb {
+  border-radius: 50%;
+  box-shadow: 0 0 0 calc(2px / var(--map-zoom)) color-mix(in srgb, currentColor 14%, transparent);
+}
+.atlas .file-map :where(.tile).active .orb {
+  box-shadow: 0 0 0 calc(3px / var(--map-zoom)) color-mix(in srgb, currentColor 22%, transparent);
+}
+/* Only mark a selected file with at least 80 visible, on-demand edges. */
+.atlas .file-map.overview-map.dense-selection .react-flow__edge:not(:hover, :focus-visible, .selected) .react-flow__edge-path {
+  stroke-opacity: .16;
+}

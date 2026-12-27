@@ -1,4 +1,10 @@
-# Local HTTP API (M1 + M2-A)
+# Local HTTP API
+
+For the versioned project map, use [the Atlas API](atlas.md#http) with
+`codeweave serve --atlas <atlas.sqlite3> --frontend frontend/dist`. The
+workspace and single-index endpoints below use separate startup options.
+
+## Workspace and single-index API (M1 and M2-A)
 
 Start `codeweave serve --database <trusted-sqlite> [--frontend frontend/dist] [--port 8000]`.
 Only `127.0.0.1` is bound. Host is localhost/127.0.0.1/[::1]; cross-origin

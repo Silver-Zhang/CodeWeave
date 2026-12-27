@@ -17,6 +17,7 @@ def fail(message):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--demo',action='store_true')
+    parser.add_argument('--atlas-demo',action='store_true',help="Explore two indexed example commits")
     parser.add_argument('--state-dir',type=Path,default=Path(os.environ.get('XDG_STATE_HOME',Path.home()/'.local/state'))/'codeweave/local')
     parser.add_argument('--project-root',type=Path)
     parser.add_argument('--compilation-database',type=Path)
@@ -28,6 +29,8 @@ def main():
     parser.add_argument('--port',type=int,default=8000)
     parser.add_argument('--no-serve',action='store_true')
     args=parser.parse_args()
+    if args.atlas_demo and (args.demo or args.project_root or args.compilation_database or args.no_serve):
+        parser.error('--atlas-demo opens its own temporary repository and server')
     if not 1<=args.port<=65535:fail('port must be 1..65535')
     for package in ('fastapi','uvicorn'):
         if importlib.util.find_spec(package) is None:
@@ -63,6 +66,9 @@ def main():
     run(['cmake','--build',build,'-j2'])
     if not (ROOT/'frontend/node_modules/.package-lock.json').is_file():run(['npm','ci','--no-audit','--no-fund'],ROOT/'frontend')
     run(['npm','run','build'],ROOT/'frontend')
+    if args.atlas_demo:
+        env.update(CODEWEAVE_ANALYZER=str(build/'codeweave-analyzer'),CODEWEAVE_RESOURCE_DIR=str(resource))
+        os.execve(sys.executable,[sys.executable,str(ROOT/'tests/serve_m3_fixture.py'),'--port',str(args.port)],env)
     state=args.state_dir.absolute()
     project=args.project_root
     compilation=args.compilation_database

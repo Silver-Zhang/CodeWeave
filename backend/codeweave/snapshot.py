@@ -208,7 +208,7 @@ def capture(roots: list[tuple[Path, bool]], stage: Path, excluded: set[str]) -> 
 
 
 def sandbox(analyzer: Path, mounts: list[tuple[Path, Path]], runtime: list[tuple[Path, Path]],
-            ccdb: Path, output: Path, project: Path, directories: set[Path]) -> list[str]:
+            ccdb: Path, output: Path, project: Path, directories: set[Path], protocol: int = 3) -> list[str]:
     bwrap = shutil.which('bwrap')
     if not bwrap:
         raise IndexError('sandbox_unavailable', 'Bubblewrap is required; no unisolated fallback')
@@ -220,5 +220,43 @@ def sandbox(analyzer: Path, mounts: list[tuple[Path, Path]], runtime: list[tuple
         if not any(path.is_relative_to(target) for _, target in mounts):
             argv += ['--dir', str(path)]
     argv += ['--bind', str(output), str(output), '--chdir', str(project)]
-    return argv + [str(analyzer), '--fact-protocol', '3', '--compilation-database', str(ccdb),
+    return argv + [str(analyzer), '--fact-protocol', str(protocol), '--compilation-database', str(ccdb),
                    '--output', str(output/'facts.jsonl'), '--project-root', str(project)]
+
+
+def resolver(namespace: dict):
+    def resolve(path: Path) -> Path:
+        parts = list(path.parts[1:]); current = Path('/'); links = 0
+        while parts:
+            part = parts.pop(0)
+            if part in {'', '.'}:
+                continue
+            if part == '..':
+                current = current.parent
+                continue
+            current /= part
+            item = namespace.get(str(current))
+            if item and item['kind'] == 'link':
+                links += 1
+                if links > 40:
+                    raise IndexError('unsupported_snapshot_link', 'cyclic sealed alias')
+                parts = list(Path(item['target']).parts[1:])+parts
+                current = Path('/')
+        return current
+
+    return resolve
+
+
+def seal_runtime(analyzer: Path, mounts: list, stage: Path):
+    runtime = []
+    runtime_identity = []
+    for n, path in enumerate(runtime_files(analyzer)):
+        if any(path.is_relative_to(target) for _, target in mounts):
+            raise IndexError('overlapping_snapshot_roots', 'analyzer runtime must be outside input roots')
+        data = read_regular(path.resolve(strict=True), 268_435_456)
+        sealed = stage/f'runtime-{n}'
+        sealed.write_bytes(data)
+        sealed.chmod(0o500)
+        runtime.append((sealed, path))
+        runtime_identity.append({'path': str(path), 'sha256': _sha256(data)})
+    return runtime, runtime_identity

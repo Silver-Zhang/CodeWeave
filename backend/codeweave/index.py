@@ -1,6 +1,7 @@
 """Versioned index. Untrusted compilation input runs only inside Bubblewrap."""
 from __future__ import annotations
 import base64
+from bisect import bisect_right
 import hashlib
 import json
 import os
@@ -164,7 +165,9 @@ def _safe_arguments(arguments: list[str], source: Path, directory: Path, roots: 
             safe.append(arg)
         elif re.fullmatch(r"-O[0-3sgz]?|-W(?:no-)?[a-zA-Z0-9_-]+(?:=[a-zA-Z0-9_-]+)?|-m[a-zA-Z0-9_=+.-]+", arg):
             safe.append(arg)
-        elif arg in {"-g", "-pthread", "-fPIC", "-fPIE", "-pipe", "-fno-exceptions", "-fno-rtti", "-fexceptions", "-frtti"}:
+        elif arg in {"-g", "-pthread", "-fPIC", "-fPIE", "-pipe", "-fno-exceptions", "-fno-rtti",
+                     "-fexceptions", "-frtti", "-fopenmp", "-fopenmp=libomp",
+                     "--coverage", "-ftest-coverage", "-fprofile-arcs"}:
             safe.append(arg)
         elif not arg.startswith(("-", "@")) and resolve(directory / arg) == source:
             pass
@@ -222,8 +225,11 @@ def _collect(records: list, commands: list[dict], project_root: Path, fact_schem
     tus = {c["file"] for c in commands}
     files, units, merged, calls = {}, {}, {}, {}
     file_units, symbol_units, call_units = set(), set(), set()
+    types = {"file", "unit", "entity", "call"}
+    if fact_schema == 4:
+        types.add("relation")
     for r in records:
-        if not isinstance(r, dict) or r.get("schema") != fact_schema or r.get("tu") not in tus or r.get("type") not in {"file", "unit", "entity", "call"}:
+        if not isinstance(r, dict) or r.get("schema") != fact_schema or r.get("tu") not in tus or r.get("type") not in types:
             raise IndexError("invalid_facts", "unsupported fact version, type or translation unit")
         if r["type"] == "file":
             path, digest = r["path"], r["sha256"]
@@ -244,6 +250,7 @@ def _collect(records: list, commands: list[dict], project_root: Path, fact_schem
             units[r["tu"]] = r
     if set(units) != tus or not all((tu, tu) in file_units for tu in tus):
         raise IndexError("incomplete_analysis", "missing unit results or source buffers")
+    line_starts = {}
     def anchor(loc: dict, tu: str) -> None:
         if not isinstance(loc, dict) or loc.get("file") not in files or (tu, loc["file"]) not in file_units:
             raise IndexError("invalid_facts", "anchor lacks a unit buffer")
@@ -252,8 +259,11 @@ def _collect(records: list, commands: list[dict], project_root: Path, fact_schem
             raise IndexError("invalid_facts", "anchor identity is invalid")
         if content is not None:
             offset = loc["offset"]
-            prefix = content[:offset]
-            if offset > len(content) or prefix.count(b"\n") + 1 != loc["line"] or len(prefix.rsplit(b"\n", 1)[-1]) + 1 != loc["column"]:
+            if digest not in line_starts:
+                line_starts[digest] = [0, *(m.end() for m in re.finditer(b"\n", content))]
+            starts = line_starts[digest]
+            line = bisect_right(starts, offset)
+            if offset > len(content) or line != loc["line"] or offset - starts[line-1] + 1 != loc["column"]:
                 raise IndexError("invalid_facts", "anchor disagrees with source bytes")
     for r in records:
         if r["type"] == "entity":
@@ -268,11 +278,18 @@ def _collect(records: list, commands: list[dict], project_root: Path, fact_schem
             if not prior or (not prior.get("definition") and r.get("definition")):
                 merged[r["usr"]] = r
             symbol_units.add((r["usr"], r["tu"]))
+        elif r["type"] == "relation":
+            anchor(r["location"], r["tu"])
+            if r.get("kind") not in {"include", "inherits", "member"} or not all(
+                    isinstance(r.get(k), str) and r[k] for k in ("source", "target")):
+                raise IndexError("invalid_facts", "invalid structural relation")
         elif r["type"] == "call":
             anchor(r["location"], r["tu"])
-            anchor(r["spelling"], r["tu"])
-            for pair in r["expansion_chain"]:
-                for loc in pair:
+            # Compiler-generated macro tokens have no physical spelling.
+            # The expansion above always needs a real, verified source anchor.
+            origins = [r["spelling"], *(loc for pair in r["expansion_chain"] for loc in pair)]
+            for loc in origins:
+                if loc is not None or fact_schema != 4 or not r["expansion_chain"]:
                     anchor(loc, r["tu"])
             if r.get("dispatch") not in {"direct", "virtual", "unknown-function-pointer", "unknown-dependent"} or not isinstance(r.get("caller_usr"), str) or not (r.get("target_usr") is None or isinstance(r["target_usr"], str)):
                 raise IndexError("invalid_facts", "invalid call")

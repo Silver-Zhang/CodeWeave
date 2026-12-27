@@ -7,7 +7,12 @@
 #include <clang/Frontend/FrontendActions.h>
 #include <clang/Index/USRGeneration.h>
 #include <clang/Lex/Preprocessor.h>
+#include <clang/Lex/PreprocessorOptions.h>
+#include <clang/Lex/PPCallbacks.h>
 #include <clang/Lex/Lexer.h>
+#include <llvm/ADT/DenseMap.h>
+#include <llvm/ADT/StringMap.h>
+#include <llvm/ADT/StringSet.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/SHA256.h>
 #include <llvm/ADT/StringExtras.h>
@@ -16,6 +21,7 @@
 #include <llvm/Support/CommandLine.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <optional>
@@ -60,6 +66,26 @@ std::string escapeJson(llvm::StringRef value) {
 
 std::string quoted(llvm::StringRef value) { return "\"" + escapeJson(value) + "\""; }
 
+std::vector<std::string> explicitDefines(llvm::ArrayRef<std::string> args) {
+  llvm::StringMap<bool> eligible;
+  for (size_t i = 1; i < args.size(); ++i) {
+    llvm::StringRef arg(args[i]);
+    if (!arg.starts_with("-D") && !arg.starts_with("-U")) continue;
+    const bool defined = arg.starts_with("-D");
+    arg = arg.drop_front(2);
+    if (arg.empty() && i + 1 < args.size()) arg = args[++i];
+    const auto lhs = arg.split('=').first;
+    const auto name = lhs.split('(').first;
+    if (name.empty()) continue;
+    auto [entry, inserted] = eligible.try_emplace(name, defined && lhs == name);
+    if (!inserted) entry->second = false;
+  }
+  std::vector<std::string> names;
+  for (const auto &entry : eligible)
+    if (entry.second) names.push_back(entry.getKey().str());
+  return names;
+}
+
 std::optional<std::string> usrFor(const clang::Decl *decl) {
   if (!decl) return std::nullopt;
   llvm::SmallString<256> usr;
@@ -68,12 +94,31 @@ std::optional<std::string> usrFor(const clang::Decl *decl) {
 }
 
 std::string canonicalPath(llvm::StringRef path);
+llvm::DenseMap<clang::FileID, std::string> atlasPaths;
+llvm::DenseMap<clang::FileID, std::string> atlasDigests;
 
 std::string physicalPath(clang::SourceLocation location, clang::SourceManager &sourceManager) {
   const auto spelling = sourceManager.getSpellingLoc(location);
   const auto file = sourceManager.getFileLoc(spelling);
+  if (FactProtocol == 4 && file.isValid()) {
+    auto [entry, inserted] = atlasPaths.try_emplace(sourceManager.getFileID(file));
+    if (inserted) {
+      const auto filename = sourceManager.getFilename(file);
+      if (!filename.empty()) entry->second = canonicalPath(filename);
+    }
+    return entry->second;
+  }
   const auto filename = sourceManager.getFilename(file);
   return filename.empty() ? std::string() : canonicalPath(filename);
+}
+
+bool hasPhysicalAnchor(clang::SourceLocation location, clang::SourceManager &sm) {
+  if (location.isInvalid() || !location.isFileID()) return false;
+  const auto [file, offset] = sm.getDecomposedLoc(location);
+  if (!sm.getFileEntryForID(file) || physicalPath(location, sm).empty()) return false;
+  bool invalid = false;
+  const auto buffer = sm.getBufferData(file, &invalid);
+  return !invalid && offset <= buffer.size();
 }
 
 bool allowedPath(llvm::StringRef path) {
@@ -81,9 +126,29 @@ bool allowedPath(llvm::StringRef path) {
   return path == root || (path.starts_with(root) && path.size() > root.size() && path[root.size()] == '/');
 }
 
+clang::SourceLocation entityAnchor(clang::SourceLocation location, clang::SourceManager &sm) {
+  const auto spelling = sm.getSpellingLoc(location);
+  if (FactProtocol != 4) return spelling;
+  // Keep real spelling locations, including external ones. Only generated
+  // tokens can fall back to a project expansion.
+  if (spelling.isValid() && sm.getFileEntryForID(sm.getFileID(spelling)))
+    return hasPhysicalAnchor(spelling, sm) ? spelling : clang::SourceLocation();
+  if (!location.isMacroID()) return {};
+  const auto expansion = sm.getExpansionLoc(location);
+  return hasPhysicalAnchor(expansion, sm) && allowedPath(physicalPath(expansion, sm)) ?
+             expansion : clang::SourceLocation();
+}
+
 std::string digest(llvm::StringRef content) {
   const auto hash = llvm::SHA256::hash(llvm::arrayRefFromStringRef(content));
   return llvm::toHex(llvm::ArrayRef<uint8_t>(hash), true);
+}
+
+std::string bufferDigest(clang::FileID file, llvm::StringRef content) {
+  if (FactProtocol != 4) return digest(content);
+  auto [entry, inserted] = atlasDigests.try_emplace(file);
+  if (inserted) entry->second = digest(content);
+  return entry->second;
 }
 std::string currentTU;
 std::unique_ptr<clang::MangleContext> currentMangler;
@@ -98,7 +163,7 @@ std::string identityFor(const clang::FunctionDecl *decl, clang::SourceManager &s
   // Clang USRs encode a closure's physical source offset. Its compiler ABI
   // identity is scoped to the enclosing declaration and survives line moves.
   // Keep legacy protocol2 unchanged; do not correlate anonymous sites by name.
-  if (FactProtocol == 3 && currentMangler) {
+  if (FactProtocol >= 3 && currentMangler) {
     if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(decl)) {
       if (method->getParent()->isLambda() || method->getParent()->isLocalClass()) {
         std::string mangled;
@@ -122,7 +187,8 @@ std::string identityFor(const clang::FunctionDecl *decl, clang::SourceManager &s
     }
   }
   if (localToTU) {
-    return usr + "@file=" + physicalPath(decl->getLocation(), sourceManager) + "@tu=" + currentTU;
+    return usr + "@file=" + physicalPath(entityAnchor(decl->getLocation(), sourceManager), sourceManager) +
+           "@tu=" + currentTU;
   }
   return usr;
 }
@@ -173,59 +239,179 @@ std::string rangeJson(clang::SourceRange range, clang::ASTContext &context,
   }
   return "{\"file\":" + quoted(physicalPath(begin, sm)) + ",\"begin\":" + std::to_string(start) +
       ",\"end\":" + std::to_string(stop) + ",\"sha256\":" + quoted(digest(buffer.slice(start, stop))) +
-      ",\"buffer_sha256\":" + quoted(digest(buffer)) + ",\"token_sha256\":" + quoted(digest(tokens)) + "}";
+      ",\"buffer_sha256\":" + quoted(bufferDigest(sm.getFileID(begin), buffer)) +
+      ",\"token_sha256\":" + quoted(digest(tokens)) + "}";
+}
+
+llvm::StringRef entityKind(const clang::NamedDecl *decl) {
+  if (const auto *function = llvm::dyn_cast<clang::FunctionDecl>(decl))
+    return function->isCXXClassMember() ? "method" : "function";
+  if (decl->isImplicit()) return {};
+  if (llvm::isa<clang::NamespaceDecl>(decl)) return "namespace";
+  if (llvm::isa<clang::FieldDecl>(decl)) return "field";
+  if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(decl)) {
+    if (variable->isStaticDataMember()) return "field";
+  }
+  if (const auto *record = llvm::dyn_cast<clang::RecordDecl>(decl)) {
+    if (record->isClass()) return "class";
+    if (record->isStruct()) return "struct";
+  }
+  return {};
+}
+
+bool structureLocalToTU(const clang::NamedDecl *decl) {
+  if (const auto *space = llvm::dyn_cast<clang::NamespaceDecl>(decl))
+    return space->isAnonymousNamespace() || space->isInAnonymousNamespace();
+  if (decl->isInAnonymousNamespace()) return true;
+  if (const auto *field = llvm::dyn_cast<clang::FieldDecl>(decl)) decl = field->getParent();
+  bool local = !decl->hasExternalFormalLinkage();
+  for (const auto *parent = decl->getDeclContext(); parent; parent = parent->getParent()) {
+    if (const auto *enclosing = llvm::dyn_cast<clang::FunctionDecl>(parent))
+      local = !enclosing->hasExternalFormalLinkage();
+  }
+  return local;
+}
+
+const clang::NamedDecl *atlasParent(const clang::NamedDecl *decl, clang::SourceManager &sm) {
+  for (const auto *parent = decl->getDeclContext(); parent; parent = parent->getParent()) {
+    const auto *named = llvm::dyn_cast<clang::NamedDecl>(clang::Decl::castFromDeclContext(parent));
+    if (!named || entityKind(named).empty()) continue;
+    named = llvm::cast<clang::NamedDecl>(named->getCanonicalDecl());
+    return allowedPath(physicalPath(entityAnchor(named->getLocation(), sm), sm)) ? named : nullptr;
+  }
+  return nullptr;
+}
+
+const clang::NamedDecl *definitionFor(const clang::NamedDecl *decl) {
+  if (const auto *function = llvm::dyn_cast<clang::FunctionDecl>(decl)) return function->getDefinition();
+  if (const auto *record = llvm::dyn_cast<clang::RecordDecl>(decl)) return record->getDefinition();
+  if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(decl)) return variable->getDefinition();
+  if (llvm::isa<clang::FieldDecl>(decl)) return decl;
+  // Reopened namespaces have no unique definition across translation units.
+  return nullptr;
+}
+
+std::string atlasSignature(const clang::NamedDecl *decl, llvm::StringRef kind, llvm::StringRef name,
+                           const clang::PrintingPolicy &policy) {
+  if (const auto *declarator = llvm::dyn_cast<clang::DeclaratorDecl>(decl))
+    return declarator->getType().getAsString(policy);
+  return kind.str() + " " + name.str();
 }
 
 class Emitter {
 public:
   explicit Emitter(std::ostream &out) : out_(out) {}
 
-  void file(llvm::StringRef path, llvm::StringRef content) {
+  std::vector<std::string> commandDefines;
+  std::optional<std::vector<std::string>> unusedDefines;
+
+  void beginUnit() {
+    unusedDefines.reset();
+    atlasPaths.clear();
+    atlasDigests.clear();
+    identities_.clear();
+    entities_.clear();
+    relations_.clear();
+  }
+
+  void file(llvm::StringRef path, clang::FileID file, llvm::StringRef content) {
     out_ << "{\"schema\":" << FactProtocol << ",\"type\":\"file\",\"tu\":" << quoted(currentTU)
-         << ",\"path\":" << quoted(path) << ",\"sha256\":" << quoted(digest(content))
+         << ",\"path\":" << quoted(path) << ",\"sha256\":" << quoted(bufferDigest(file, content))
          << ",\"content_hex\":" << (allowedPath(path) ? quoted(llvm::toHex(content)) : "null") << "}\n";
   }
 
-  void entity(const clang::FunctionDecl *decl, clang::ASTContext &context) {
+  void relation(llvm::StringRef kind, llvm::StringRef source, llvm::StringRef target,
+                clang::SourceLocation location, clang::SourceManager &sm) {
+    if (source.empty() || target.empty() || !allowedPath(physicalPath(location, sm))) return;
+    const auto fact = "\"kind\":" + quoted(kind) + ",\"source\":" + quoted(source) +
+                      ",\"target\":" + quoted(target) + ",\"location\":" + locationJson(location, sm);
+    if (!relations_.insert(fact).second) return;
+    out_ << "{\"schema\":" << FactProtocol << ",\"type\":\"relation\",\"tu\":" << quoted(currentTU)
+         << "," << fact << "}\n";
+  }
+
+  std::string entity(const clang::NamedDecl *decl, clang::ASTContext &context) {
     auto &sourceManager = context.getSourceManager();
-    const auto usr = usrFor(decl);
-    if (!usr) return;
-    const auto identity = identityFor(decl, sourceManager);
-    const auto canonical = decl->getCanonicalDecl();
-    const auto location = sourceManager.getSpellingLoc(canonical->getLocation());
-    const auto file = physicalPath(location, sourceManager);
-    if (file.empty() || !allowedPath(file)) return;
-    out_ << "{\"schema\":" << FactProtocol << ",\"type\":\"entity\",\"tu\":" << quoted(currentTU) << ",\"usr\":" << quoted(identity)
-         << ",\"semantic_usr\":" << quoted(*usr)
-         << ",\"name\":" << quoted(canonical->getQualifiedNameAsString())
-         << ",\"kind\":" << quoted(canonical->isCXXClassMember() ? "method" : "function")
-         << ",\"declaration\":" << locationJson(location, sourceManager) << ",\"definition\":";
-    if (const auto *definition = canonical->getDefinition()) {
-      const auto definitionLocation = sourceManager.getSpellingLoc(definition->getLocation());
-      if (!physicalPath(definitionLocation, sourceManager).empty()) {
-        out_ << locationJson(definitionLocation, sourceManager);
-      } else {
-        out_ << "null";
-      }
+    const auto *canonical = llvm::cast<clang::NamedDecl>(decl->getCanonicalDecl());
+    const auto kind = entityKind(canonical);
+    if (kind.empty()) return {};
+    const auto location = entityAnchor(canonical->getLocation(), sourceManager);
+    if (!allowedPath(physicalPath(location, sourceManager))) return {};
+    const auto *function = llvm::dyn_cast<clang::FunctionDecl>(decl);
+    const bool atlas = FactProtocol == 4;
+    Identity id;
+    if (atlas) {
+      id = atlasId(decl, sourceManager);
+      if (id.semantic.empty() || id.usr.empty()) return {};
+      if (!entities_.insert(id.usr).second) return id.usr;
     } else {
-      out_ << "null";
+      const auto usr = usrFor(decl);
+      if (!usr || !function) return {};
+      id = {*usr, identityFor(function, sourceManager)};
     }
+    auto name = canonical->getQualifiedNameAsString();
+    if (atlas && name.empty()) name = "(anonymous " + kind.str() + ")";
+    const auto *definition = definitionFor(canonical);
+    out_ << "{\"schema\":" << FactProtocol << ",\"type\":\"entity\",\"tu\":" << quoted(currentTU)
+         << ",\"usr\":" << quoted(id.usr) << ",\"semantic_usr\":" << quoted(id.semantic)
+         << ",\"name\":" << quoted(name) << ",\"kind\":" << quoted(kind)
+         << ",\"declaration\":" << locationJson(location, sourceManager) << ",\"definition\":";
+    const auto definedAt = definition ? entityAnchor(definition->getLocation(), sourceManager) : clang::SourceLocation();
+    if (definedAt.isValid() && !physicalPath(definedAt, sourceManager).empty())
+      out_ << locationJson(definedAt, sourceManager);
+    else
+      out_ << "null";
+
     out_ << ",\"definition_odr\":";
-    if (const auto *definition = canonical->getDefinition()) {
+    if (definition) {
       clang::ODRHash hash;
-      hash.AddFunctionDecl(definition);
+      if (const auto *definedFunction = llvm::dyn_cast<clang::FunctionDecl>(definition))
+        hash.AddFunctionDecl(definedFunction);
+      else if (const auto *record = llvm::dyn_cast<clang::CXXRecordDecl>(definition))
+        hash.AddCXXRecordDecl(record);
+      else if (const auto *record = llvm::dyn_cast<clang::RecordDecl>(definition))
+        hash.AddRecordDecl(record);
+      else
+        hash.AddSubDecl(definition);
       out_ << hash.CalculateHash();
     } else out_ << "null";
-    if (FactProtocol == 3) {
-      const auto *definition = canonical->getDefinition();
+
+    if (FactProtocol >= 3) {
       CalleeOffsets masks(sourceManager);
-      if (definition && definition->hasBody()) masks.TraverseStmt(definition->getBody());
-      out_ << ",\"linkage\":" << quoted(decl->hasExternalFormalLinkage() ? "external" : "internal")
+      if (const auto *definedFunction = llvm::dyn_cast_or_null<clang::FunctionDecl>(definition)) {
+        if (definedFunction->hasBody()) masks.TraverseStmt(definedFunction->getBody());
+      }
+      const auto range = definition ? rangeJson(definition->getSourceRange(), context) : "null";
+      const bool external = function ? function->hasExternalFormalLinkage() : !structureLocalToTU(decl);
+      out_ << ",\"linkage\":" << quoted(external ? "external" : "internal")
            << ",\"owner_tu\":" << quoted(currentTU)
-           << ",\"definition_range\":" << (definition ? rangeJson(definition->getSourceRange(), context) : "null")
-           << ",\"normalized_definition\":" << (definition ? rangeJson(definition->getSourceRange(), context, masks.offsets) : "null");
+           << ",\"definition_range\":" << range
+           << ",\"normalized_definition\":" << (masks.offsets.empty() ? range :
+                   rangeJson(definition->getSourceRange(), context, masks.offsets));
+    }
+
+    const clang::NamedDecl *parent = nullptr;
+    std::string parentId;
+    if (atlas) {
+      parent = atlasParent(canonical, sourceManager);
+      if (parent) parentId = atlasId(parent, sourceManager).usr;
+      out_ << ",\"signature\":" << quoted(atlasSignature(canonical, kind, name, context.getPrintingPolicy()))
+           << ",\"parent_usr\":" << (parentId.empty() ? "null" : quoted(parentId));
     }
     out_ << "}\n";
+    if (atlas) {
+      if (parent && llvm::isa<clang::RecordDecl>(parent) &&
+          clang::Decl::castFromDeclContext(canonical->getDeclContext())->getCanonicalDecl() == parent)
+        relation("member", id.usr, parentId, location, sourceManager);
+      if (const auto *record = llvm::dyn_cast_or_null<clang::CXXRecordDecl>(definition)) {
+        for (const auto &base : record->bases()) {
+          const auto *target = base.getType()->getAsCXXRecordDecl();
+          if (target && !base.getType()->isDependentType())
+            relation("inherits", id.usr, entity(target, context), base.getBeginLoc(), sourceManager);
+        }
+      }
+    }
+    return id.usr;
   }
 
   void call(const clang::CallExpr *call, const clang::FunctionDecl *caller,
@@ -246,12 +432,16 @@ public:
         }
       }
     }
-    out_ << "{\"schema\":" << FactProtocol << ",\"type\":\"call\",\"tu\":" << quoted(currentTU) << ",\"caller_usr\":" << quoted(identityFor(caller, sourceManager));
+    auto callerId = FactProtocol == 4 ? atlasId(caller, sourceManager).usr : identityFor(caller, sourceManager);
+    out_ << "{\"schema\":" << FactProtocol << ",\"type\":\"call\",\"tu\":" << quoted(currentTU) << ",\"caller_usr\":" << quoted(callerId);
     out_ << ",\"target_usr\":";
-    if (callee) out_ << quoted(identityFor(callee, sourceManager)); else out_ << "null";
+    if (callee) {
+      auto targetId = FactProtocol == 4 ? atlasId(callee, sourceManager).usr : identityFor(callee, sourceManager);
+      out_ << (FactProtocol == 4 && targetId.empty() ? "null" : quoted(targetId));
+    } else out_ << "null";
     out_ << ",\"dispatch\":" << quoted(dispatch)
          << ",\"location\":" << locationJson(location, sourceManager)
-         << ",\"spelling\":" << locationJson(sourceManager.getSpellingLoc(call->getExprLoc()), sourceManager)
+         << ",\"spelling\":" << callSpellingJson(call->getExprLoc(), sourceManager)
          << ",\"expansion_chain\":[";
     auto macro = call->getExprLoc();
     bool first = true;
@@ -259,12 +449,12 @@ public:
       if (!first) out_ << ",";
       first = false;
       const auto range = sourceManager.getImmediateExpansionRange(macro);
-      out_ << "[" << locationJson(sourceManager.getSpellingLoc(range.getBegin()), sourceManager)
-           << "," << locationJson(sourceManager.getSpellingLoc(range.getEnd()), sourceManager) << "]";
+      out_ << "[" << callSpellingJson(range.getBegin(), sourceManager)
+           << "," << callSpellingJson(range.getEnd(), sourceManager) << "]";
       macro = sourceManager.getImmediateMacroCallerLoc(macro);
     }
     out_ << "]";
-    if (FactProtocol == 3) {
+    if (FactProtocol >= 3) {
       std::set<unsigned> masks;
       if (auto offset = calleeOffset(call, sourceManager)) masks.insert(*offset);
       out_ << ",\"syntax\":" << (masks.empty() ? "null" : rangeJson(call->getSourceRange(), context, masks));
@@ -273,6 +463,35 @@ public:
   }
 
 private:
+  struct Identity {
+    std::string semantic;
+    std::string usr;
+  };
+
+  const Identity &atlasId(const clang::NamedDecl *decl, clang::SourceManager &sm) {
+    const auto *canonical = llvm::cast<clang::NamedDecl>(decl->getCanonicalDecl());
+    auto [entry, inserted] = identities_.try_emplace(canonical);
+    auto &id = entry->second;
+    if (!inserted) return id;
+    id.semantic = usrFor(canonical).value_or(std::string());
+    if (const auto *function = llvm::dyn_cast<clang::FunctionDecl>(canonical)) {
+      id.usr = identityFor(function, sm);
+    } else if (!id.semantic.empty()) {
+      id.usr = id.semantic;
+      if (structureLocalToTU(canonical))
+        id.usr += "@file=" + physicalPath(entityAnchor(canonical->getLocation(), sm), sm) + "@tu=" + currentTU;
+    }
+    return id;
+  }
+
+  std::string callSpellingJson(clang::SourceLocation location, clang::SourceManager &sm) const {
+    const auto spelling = sm.getSpellingLoc(location);
+    // Token pasting and command-line defines can spell a token in a
+    // compiler buffer with no corresponding file fact.
+    if (FactProtocol == 4 && !hasPhysicalAnchor(spelling, sm)) return "null";
+    return locationJson(spelling, sm);
+  }
+
   std::string locationJson(clang::SourceLocation location,
                            clang::SourceManager &sourceManager) const {
     const auto spelling = sourceManager.getSpellingLoc(location);
@@ -280,11 +499,144 @@ private:
     const auto line = sourceManager.getSpellingLineNumber(spelling, &invalid);
     const auto column = sourceManager.getSpellingColumnNumber(spelling, &invalid);
     const auto offset = sourceManager.getFileOffset(spelling);
+    const auto file = sourceManager.getFileID(spelling);
     return "{\"file\":" + quoted(physicalPath(spelling, sourceManager)) + ",\"line\":" +
            std::to_string(invalid ? 0 : line) + ",\"column\":" +
-           std::to_string(invalid ? 0 : column) + ",\"offset\":" + std::to_string(offset) + ",\"sha256\":" + quoted(digest(sourceManager.getBufferData(sourceManager.getFileID(spelling)))) + "}";
+           std::to_string(invalid ? 0 : column) + ",\"offset\":" + std::to_string(offset) + ",\"sha256\":" +
+           quoted(bufferDigest(file, sourceManager.getBufferData(file))) + "}";
   }
   std::ostream &out_;
+  llvm::DenseMap<const clang::NamedDecl *, Identity> identities_;
+  llvm::StringSet<> entities_;
+  llvm::StringSet<> relations_;
+};
+
+class IncludeFacts : public clang::PPCallbacks {
+public:
+  IncludeFacts(clang::CompilerInstance &compiler, Emitter &emitter)
+      : pp_(compiler.getPreprocessor()), sm_(pp_.getSourceManager()), emitter_(emitter) {
+    const auto &options = compiler.getPreprocessorOpts();
+    const auto &headers = compiler.getHeaderSearchOpts();
+    if (!compiler.getFrontendOpts().ModuleFiles.empty() || !headers.PrebuiltModuleFiles.empty() ||
+        !headers.PrebuiltModulePaths.empty() || !options.ImplicitPCHInclude.empty() ||
+        !options.PCHThroughHeader.empty() || options.PrecompiledPreambleBytes.first)
+      return;
+    for (const auto &name : emitter.commandDefines) unused_.try_emplace(name, false);
+  }
+
+  void InclusionDirective(clang::SourceLocation location, const clang::Token &, llvm::StringRef, bool,
+                          clang::CharSourceRange, clang::OptionalFileEntryRef file, llvm::StringRef,
+                          llvm::StringRef, const clang::Module *module, clang::SrcMgr::CharacteristicKind) override {
+    if (module) unused_.clear();
+    if (!file) return;
+    const auto source = physicalPath(location, sm_);
+    if (!allowedPath(source)) return;
+    const auto target = canonicalPath(file->getName());
+    if (allowedPath(target)) emitter_.relation("include", source, target, location, sm_);
+  }
+
+  void MacroDefined(const clang::Token &name, const clang::MacroDirective *directive) override {
+    if (unused_.empty()) return;
+    const auto found = unused_.find(identifier(name));
+    if (found == unused_.end()) return;
+    const auto file = sm_.getFileID(sm_.getSpellingLoc(name.getLocation()));
+    if (!found->second && file == pp_.getPredefinesFileID() &&
+        !directive->getMacroInfo()->isFunctionLike())
+      found->second = true;
+    else
+      unused_.erase(found);
+  }
+
+  void MacroUndefined(const clang::Token &name, const clang::MacroDefinition &,
+                      const clang::MacroDirective *) override { forget(name); }
+  void MacroExpands(const clang::Token &name, const clang::MacroDefinition &,
+                    clang::SourceRange, const clang::MacroArgs *) override {
+    if (unused_.empty()) return;
+    const auto spelling = identifier(name);
+    if (spelling == "__DATE__" || spelling == "__TIME__" || spelling == "__TIMESTAMP__")
+      unused_.clear();
+    else
+      unused_.erase(spelling);
+  }
+  void Defined(const clang::Token &name, const clang::MacroDefinition &,
+               clang::SourceRange) override { forget(name); }
+  void Ifdef(clang::SourceLocation, const clang::Token &name, const clang::MacroDefinition &) override { forget(name); }
+  void Ifndef(clang::SourceLocation, const clang::Token &name, const clang::MacroDefinition &) override { forget(name); }
+  void Elifdef(clang::SourceLocation, const clang::Token &name, const clang::MacroDefinition &) override { forget(name); }
+  void Elifndef(clang::SourceLocation, const clang::Token &name, const clang::MacroDefinition &) override { forget(name); }
+  void moduleImport(clang::SourceLocation, clang::ModuleIdPath, const clang::Module *) override { unused_.clear(); }
+
+  void PragmaDirective(clang::SourceLocation loc, clang::PragmaIntroducerKind kind) override {
+    if (unused_.empty()) return;
+    if (kind != clang::PIK_HashPragma || !keepPragma(loc)) unused_.clear();
+  }
+
+  void EndOfMainFile() override {
+    if (emitter_.unusedDefines) {
+      emitter_.unusedDefines->clear();
+      return;
+    }
+    auto &names = emitter_.unusedDefines.emplace();
+    for (const auto &entry : unused_)
+      if (entry.second) names.push_back(entry.getKey().str());
+    std::sort(names.begin(), names.end());
+  }
+
+private:
+  static llvm::StringRef identifier(const clang::Token &token) {
+    const auto *info = token.getIdentifierInfo();
+    return info ? info->getName() : llvm::StringRef();
+  }
+
+  void forget(const clang::Token &name) {
+    if (!unused_.empty()) unused_.erase(identifier(name));
+  }
+
+  bool keepPragma(clang::SourceLocation loc) {
+    // Use raw physical tokens. An unsupported pragma can change macro state
+    // without invoking MacroDefined or MacroUndefined.
+    if (!loc.isFileID() || loc.isInvalid()) return false;
+    const auto line = sm_.getSpellingLineNumber(loc);
+    const auto file = sm_.getFileID(loc);
+    const auto &lang = pp_.getLangOpts();
+    auto next = [&](clang::Token &token) {
+      const auto following = clang::Lexer::findNextToken(token.getLocation(), sm_, lang);
+      if (!following || sm_.getFileID(following->getLocation()) != file ||
+          sm_.getSpellingLineNumber(following->getLocation()) != line)
+        return false;
+      token = *following;
+      return true;
+    };
+    auto spelling = [&](const clang::Token &token) { return clang::Lexer::getSpelling(token, sm_, lang); };
+    clang::Token token;
+    if (clang::Lexer::getRawToken(loc, token, sm_, lang)) return false;
+    if (token.is(clang::tok::hash) && !next(token)) return false;
+    if (spelling(token) != "pragma" || !next(token)) return false;
+    const auto name = spelling(token);
+    if (name == "once" || name == "pack" || name == "omp") return true;
+    if (name == "GCC" || name == "clang") {
+      if (!next(token)) return false;
+      const auto directive = spelling(token);
+      return directive == "diagnostic" || directive == "system_header" || directive == "visibility";
+    }
+    if (name != "push_macro" && name != "pop_macro") return false;
+    if (!next(token) || token.isNot(clang::tok::l_paren) ||
+        !next(token) || token.isNot(clang::tok::string_literal))
+      return false;
+    const auto literal = spelling(token);
+    if (literal.size() < 3 || literal.front() != '"' || literal.back() != '"' ||
+        !next(token) || token.isNot(clang::tok::r_paren))
+      return false;
+    const auto macro = llvm::StringRef(literal).drop_front().drop_back();
+    if (!llvm::all_of(macro, [](char c) { return llvm::isAlnum(c) || c == '_'; })) return false;
+    unused_.erase(macro);
+    return true;
+  }
+
+  clang::Preprocessor &pp_;
+  clang::SourceManager &sm_;
+  Emitter &emitter_;
+  llvm::StringMap<bool> unused_;
 };
 
 class Visitor : public clang::RecursiveASTVisitor<Visitor> {
@@ -307,16 +659,39 @@ public:
   bool TraverseCXXNoexceptExpr(clang::CXXNoexceptExpr *) { return true; }
   bool TraverseDecltypeTypeLoc(clang::DecltypeTypeLoc) { return true; }
   bool TraverseDecltypeType(clang::DecltypeType *) { return true; }
+  bool VisitNamespaceDecl(clang::NamespaceDecl *decl) {
+    if (FactProtocol == 4) emitter_.entity(decl, context_);
+    return true;
+  }
+  bool VisitRecordDecl(clang::RecordDecl *decl) {
+    if (FactProtocol == 4) emitter_.entity(decl, context_);
+    return true;
+  }
+  bool VisitFieldDecl(clang::FieldDecl *decl) {
+    if (FactProtocol == 4) emitter_.entity(decl, context_);
+    return true;
+  }
+  bool VisitVarDecl(clang::VarDecl *decl) {
+    if (FactProtocol == 4 && decl->isStaticDataMember()) emitter_.entity(decl, context_);
+    return true;
+  }
   bool VisitFunctionDecl(clang::FunctionDecl *decl) {
-    const auto path = physicalPath(decl->getLocation(), context_.getSourceManager());
+    auto &sm = context_.getSourceManager();
+    const auto path = physicalPath(entityAnchor(decl->getLocation(), sm), sm);
     if (!allowedPath(path)) return true;
     emitter_.entity(decl, context_);
     return true;
   }
   bool VisitCallExpr(clang::CallExpr *call) {
-    const auto path = physicalPath(call->getExprLoc(), context_.getSourceManager());
-    if (!allowedPath(path)) return true;
-    if (!functionStack_.empty()) {
+    auto &sm = context_.getSourceManager();
+    auto location = call->getExprLoc();
+    if (FactProtocol == 4) {
+      location = sm.getExpansionLoc(location);
+      if (!hasPhysicalAnchor(location, sm)) return true;
+    }
+    if (!allowedPath(physicalPath(location, sm))) return true;
+    if (!functionStack_.empty() &&
+        (FactProtocol != 4 || !emitter_.entity(functionStack_.back(), context_).empty())) {
       if (const auto *target = call->getDirectCallee()) emitter_.entity(target, context_);
       emitter_.call(call, functionStack_.back(), context_);
     }
@@ -344,7 +719,9 @@ private:
 class Action : public clang::ASTFrontendAction {
 public:
   explicit Action(Emitter &emitter) : emitter_(emitter) {}
-  std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(clang::CompilerInstance &, llvm::StringRef) override {
+  std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(clang::CompilerInstance &compiler, llvm::StringRef) override {
+    if (FactProtocol == 4)
+      compiler.getPreprocessor().addPPCallbacks(std::make_unique<IncludeFacts>(compiler, emitter_));
     return std::make_unique<Consumer>(emitter_);
   }
   void EndSourceFileAction() override {
@@ -356,7 +733,7 @@ public:
       const auto content = sourceManager.getBufferData(file, &invalid);
       if (invalid) continue;
       const auto path = canonicalPath(it->first.getName());
-      emitter_.file(path, content);
+      emitter_.file(path, file, content);
     }
   }
 private:
@@ -392,7 +769,7 @@ public:
 int main(int argc, const char **argv) {
   llvm::cl::HideUnrelatedOptions(Category);
   llvm::cl::ParseCommandLineOptions(argc, argv, "CodeWeave Clang source analyzer\n");
-  if (FactProtocol != 2 && FactProtocol != 3) return 2;
+  if (FactProtocol < 2 || FactProtocol > 4) return 2;
   std::string error;
   auto database = clang::tooling::CompilationDatabase::loadFromDirectory(CompilationDatabasePath, error);
   if (!database) {
@@ -409,6 +786,12 @@ int main(int argc, const char **argv) {
   Emitter emitter(output);
   int result = 0;
   for (const auto &file : database->getAllFiles()) {
+    emitter.beginUnit();
+    if (FactProtocol == 4) {
+      const auto commands = database->getCompileCommands(file);
+      emitter.commandDefines = commands.size() == 1 ? explicitDefines(commands.front().CommandLine) :
+                                                      std::vector<std::string>();
+    }
     currentTU = canonicalPath(file);
     clang::tooling::ClangTool tool(*database, {file});
     Diagnostics diagnostics;
@@ -424,7 +807,16 @@ int main(int argc, const char **argv) {
       if (i) output << ",";
       output << diagnostics.records[i];
     }
-    output << "]}\n";
+    output << "]";
+    if (FactProtocol == 4 && !failed && emitter.unusedDefines && !emitter.commandDefines.empty()) {
+      output << ",\"unused_defines\":[";
+      for (size_t i = 0; i < emitter.unusedDefines->size(); ++i) {
+        if (i) output << ",";
+        output << quoted((*emitter.unusedDefines)[i]);
+      }
+      output << "]";
+    }
+    output << "}\n";
   }
   output.flush();
   return output ? result : 2;

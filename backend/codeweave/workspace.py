@@ -310,37 +310,9 @@ class Workspace:
         # Resolution occurs against sealed manifest aliases, never live paths.
         namespace = {str(Path(m['root'])/entry['path']): entry for m in manifests for entry in m['entries']}
 
-        def resolve(path: Path) -> Path:
-            parts = list(path.parts[1:]); current = Path('/'); links = 0
-            while parts:
-                part = parts.pop(0)
-                if part in {'', '.'}:
-                    continue
-                if part == '..':
-                    current = current.parent
-                    continue
-                current /= part
-                item = namespace.get(str(current))
-                if item and item['kind'] == 'link':
-                    links += 1
-                    if links > 40:
-                        raise IndexError('unsupported_snapshot_link', 'cyclic sealed alias')
-                    parts = list(Path(item['target']).parts[1:])+parts
-                    current = Path('/')
-            return current
-
+        resolve = snapshot.resolver(namespace)
         commands = compilation_commands(raw, project, [p for p, _ in roots], namespace, resolve)
-        runtime = []
-        runtime_identity = []
-        for n, path in enumerate(snapshot.runtime_files(analyzer)):
-            if any(path.is_relative_to(target) for _, target in mounts):
-                raise IndexError('overlapping_snapshot_roots', 'analyzer runtime must be outside input roots')
-            data = snapshot.read_regular(path.resolve(strict=True), 268_435_456)
-            sealed = stage/f'runtime-{n}'
-            sealed.write_bytes(data)
-            sealed.chmod(0o500)
-            runtime.append((sealed, path))
-            runtime_identity.append({'path': str(path), 'sha256': _sha256(data)})
+        runtime, runtime_identity = snapshot.seal_runtime(analyzer, mounts, stage)
         toolchain = {'protocol': 3, 'runtime': runtime_identity, 'search_roots': list(map(str, search)),
                      'headers_sha256': _sha256(_json(manifests[1+len(dependency_roots):]).encode())}
         for command in commands:
@@ -432,15 +404,15 @@ class Workspace:
             c.execute("UPDATE refresh_attempts SET state='published',result_index_id=?,message='Full sealed analysis published',updated_at=CURRENT_TIMESTAMP WHERE id=?", (index_id, request_id))
 
 
-def compilation_commands(raw: bytes, project: Path, roots: list[Path], namespace: dict, resolve) -> list[dict]:
+def compilation_commands(raw: bytes, project: Path, roots: list[Path], namespace: dict, resolve,
+                         *, rejected: dict | None = None) -> list[dict]:
     try:
         entries = json.loads(raw)
     except ValueError as error:
         raise IndexError('invalid_compilation_database', 'compilation database must be JSON') from error
     if not isinstance(entries, list) or not entries:
         raise IndexError('invalid_compilation_database', 'select at least one translation unit')
-    commands = {}
-    for entry in entries:
+    def parse(entry):
         if not isinstance(entry, dict) or not isinstance(entry.get('directory'), str) or not isinstance(entry.get('file'), str):
             raise IndexError('invalid_compilation_database', 'each command needs file and directory strings')
         cwd = Path(entry['directory'])
@@ -453,11 +425,23 @@ def compilation_commands(raw: bytes, project: Path, roots: list[Path], namespace
         if namespace.get(str(source), {}).get('kind') != 'file':
             raise IndexError('stale_compilation_database', 'selected source is absent from captured inputs: '+str(source))
         args = _safe_arguments(_arguments(entry), source, cwd, roots, resolver=resolve)
-        command = {'directory': str(cwd), 'file': str(source), 'arguments': args}
-        if str(source) in commands and commands[str(source)] != command:
-            raise IndexError('multiple_configurations', 'select one configuration per TU')
-        commands[str(source)] = command
-    return sorted(commands.values(), key=lambda c: c['file'])
+        return {'directory': str(cwd), 'file': str(source), 'arguments': args}
+
+    commands = {}
+    for position, entry in enumerate(entries, 1):
+        try:
+            command = parse(entry)
+            source = command['file']
+            if source in commands and commands[source] != command:
+                # An ambiguous TU has no preferred command. Never keep the first by accident.
+                commands[source] = None
+                raise IndexError('multiple_configurations', 'select one configuration per TU')
+            commands[source] = command
+        except IndexError as error:
+            if rejected is None:
+                raise
+            rejected[f'command:{position}'] = (error.code, str(error))
+    return [commands[path] for path in sorted(commands) if commands[path] is not None]
 
 
 def validate_evidence(collected) -> None:

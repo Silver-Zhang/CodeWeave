@@ -16,7 +16,8 @@ from codeweave.index import IndexError, query
 
 
 def create_app(database: Path | None = None, frontend: Path | None = None,
-               workspace_state: Path | None = None, allow_workspace_refresh: bool = False) -> FastAPI:
+               workspace_state: Path | None = None, allow_workspace_refresh: bool = False,
+               atlas: Path | None = None) -> FastAPI:
     app = FastAPI(title="CodeWeave", version=__version__, docs_url=None, redoc_url=None)
     # Paths are trusted startup configuration, never selected by HTTP clients.
     from codeweave.workspace import Workspace
@@ -100,6 +101,15 @@ def create_app(database: Path | None = None, frontend: Path | None = None,
     @app.get("/api/indexes")
     def indexes(limit: int = 20, offset: int = 0):
         return run("indexes", limit=limit, offset=offset)
+
+    @app.get("/api/atlas")
+    def atlas_query(request: Request):
+        from codeweave.atlas import query as atlas_read
+        if atlas is None:
+            raise IndexError("index_unconfigured", "Select a versioned atlas at startup")
+        if len(request.query_params.multi_items()) != len(request.query_params):
+            raise IndexError("invalid_arguments", "Duplicate atlas parameter")
+        return JSONResponse(atlas_read(atlas, dict(request.query_params)))
 
     @app.get("/api/search")
     def search(index_id: str = Query(..., min_length=1, max_length=128), q: str = Query("", max_length=1024), limit: int = 20, offset: int = 0):

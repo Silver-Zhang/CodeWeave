@@ -3,14 +3,16 @@
 **A local code map for humans and agents.**
 
 CodeWeave 的目标是从大型代码仓库自动生成可交互、可查询、可更新的结构地图。
-人类浏览模块、类、函数及调用关系；Agent 查询同一结构索引，精准定位必要源码。
-地图不是聊天记忆库，也不依赖人工维护 Markdown 来建立代码关系。
+人可以从模块逐层查看类、函数和调用位置。Agent 通过同一份索引按需查询。
+结构事实来自编译器和固定的源码。基本功能可离线使用。
 
 ## 当前状态
 
-M2-A 本地可用版：Clang LibTooling → 封存输入 → SQLite 不可变索引 → JSON CLI / HTTP → 交互地图。可在编辑器保存修改后手动全量刷新、查询真实进度、比较两次成功索引或 Git HEAD 与工作区，并查看函数、调用关系和源码 Diff。保留 M0/M1 查询能力；尚未实现增量 TU 复用或自动监听。0.0.0 表示未发布。
+**版本地图（M3）** 支持按 Git 提交建图、比较任意两个已收录版本、按配置追踪调用和潜在影响。源文件、编译单元和关系片段按内容复用。网页、JSON 命令和可选的 MCP 工具共用同一份项目数据库。[建图、同步、查询与边界](docs/atlas.md)
 
-## 开始使用 M2-A
+**本地工作区（M2-A）** 适合查看编辑器中已保存的修改，手动刷新并对比 Git HEAD 或上一次成功结果。原有 M0/M1 查询仍可使用。当前开发版 0.0.0 尚未发布。
+
+## 开始使用
 
 Linux，Python **3.11+**、Node **22.12+**/npm、Git、CMake、C++ 编译器、匹配的 **LLVM/Clang 18 开发包**和 Bubblewrap（user namespaces 可用）。不自动安装系统软件，不执行被分析项目的构建脚本。
 
@@ -20,8 +22,17 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -e './backend[dev]'
 # LLVM 前缀内应有 lib/cmake/clang/ClangConfig.cmake
 export CODEWEAVE_LLVM_PREFIX=/path/to/llvm-18
+./scripts/run_local.sh --atlas-demo
+# 打开终端打印的双版本链接，Ctrl-C 停止服务
+```
+
+版本演示在临时仓库生成两次提交。搜索 `demo::choose`，查看调用从 `alpha` 变为 `beta` 的证据。退出时临时仓库随服务清理。已有项目可按[版本地图指南](docs/atlas.md)建立持久索引。
+
+### 查看本地未提交的修改
+
+```bash
 ./scripts/run_local.sh --demo --state-dir /tmp/my-codeweave-demo
-# 浏览器打开 http://127.0.0.1:8000；Ctrl-C 停止服务
+# 打开 http://127.0.0.1:8000
 ```
 
 启动器只构建 CodeWeave 自身的分析器/前端，首次为自有演示工程真实建库。它打印实际 Python/LLVM/Node、状态目录和地址；缺依赖明确退出。`CODEWEAVE_PYTHON` 可指定已安装依赖的解释器；`--llvm-prefix` / `--resource-dir` 可覆盖探测，`--port` 可换端口。不需要工作流仓库、LLM 或远程服务。
@@ -71,11 +82,11 @@ codeweave query diff --database /tmp/my-project-map/index.sqlite3 --left UUID1 -
 codeweave query diff-calls --database /tmp/my-project-map/index.sqlite3 --left UUID1 --right UUID2 --limit 20 --offset 0
 ```
 
-整体验收（安装开发依赖与 Chromium 后，包含全新分析器、真实沙箱/CLI、全部后端、M1 浏览器回归和 M2 实际编辑闭环；必需项不允许 Skip）：
+整体验收包含全新分析器、真实沙箱、命令行、全部后端、前端构建、单元测试和 M1 至 M3 浏览器验证。需要开发依赖和 Chromium。
 
 ```bash
 cd frontend && npm ci && npx playwright install chromium && cd ..
-PYTHON="$PWD/.venv/bin/python" bash scripts/verify_m2.sh
+PYTHON="$PWD/.venv/bin/python" bash scripts/verify_m3.sh
 ```
 
 API、错误及明细分块协议见 [HTTP 契约](docs/http-api.md)。以下保留 legacy M0/M1 入口说明。
